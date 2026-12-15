@@ -5,6 +5,7 @@ export const IPC = {
   settingsGet: 'settings:get',
   settingsSave: 'settings:save',
   repositoryProfileSave: 'settings:repositoryProfileSave',
+  githubRepositories: 'settings:githubRepositories',
   repositoryProfileSelect: 'settings:repositoryProfileSelect',
   repositoryProfileDelete: 'settings:repositoryProfileDelete',
   repositoryChooseCheckout: 'settings:repositoryChooseCheckout',

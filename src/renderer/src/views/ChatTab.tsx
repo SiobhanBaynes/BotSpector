@@ -8,6 +8,7 @@ import type {
 import { Markdown } from '../components/Markdown'
 
 interface Props {
+  github: boolean
   prId: number
   model: string
   localCheckoutConfigured: boolean
@@ -33,6 +34,7 @@ interface FindingState {
 }
 
 export function ChatTab({
+  github,
   prId,
   model,
   localCheckoutConfigured,
@@ -246,59 +248,60 @@ export function ChatTab({
           Chat is saved with this PR. The assistant can read the PR&apos;s changed files on demand.
         </span>
         <span className="spacer" />
-        {openCodeHandoff ? (
-          <div className="opencode-handoff" title={openCodeHandoff.worktreePath}>
-            <span className="dot on" />
-            <span className="small">
-              OpenCode · {openCodeHandoff.findingPublicId} linked
-              {openCodeHandoff.changedFiles.length > 0
-                ? ` · ${openCodeHandoff.changedFiles.length} changed file${openCodeHandoff.changedFiles.length === 1 ? '' : 's'}`
-                : ''}
-            </span>
-            {openCodeNote && <span className="muted small opencode-note">{openCodeNote}</span>}
+        {!github &&
+          (openCodeHandoff ? (
+            <div className="opencode-handoff" title={openCodeHandoff.worktreePath}>
+              <span className="dot on" />
+              <span className="small">
+                OpenCode · {openCodeHandoff.findingPublicId} linked
+                {openCodeHandoff.changedFiles.length > 0
+                  ? ` · ${openCodeHandoff.changedFiles.length} changed file${openCodeHandoff.changedFiles.length === 1 ? '' : 's'}`
+                  : ''}
+              </span>
+              {openCodeNote && <span className="muted small opencode-note">{openCodeNote}</span>}
+              <button
+                className="btn small-btn"
+                onClick={() => void reopenOpenCode()}
+                disabled={openCodeBusy || busy}
+              >
+                {openCodeBusy ? 'Opening…' : 'Reopen in Terminal'}
+              </button>
+              <button
+                className="btn small-btn"
+                onClick={() => void syncOpenCode()}
+                disabled={openCodeBusy || busy}
+              >
+                {openCodeBusy ? 'Working…' : 'Sync back'}
+              </button>
+            </div>
+          ) : (
             <button
-              className="btn small-btn"
-              onClick={() => void reopenOpenCode()}
-              disabled={openCodeBusy || busy}
+              className="btn subtle small-btn"
+              onClick={() => void startOpenCode()}
+              disabled={
+                openCodeBusy ||
+                busy ||
+                !activeFinding ||
+                !openCodeStatus?.available ||
+                !localCheckoutConfigured
+              }
+              title={
+                !activeFinding
+                  ? 'Choose Chat about this finding from a finding card first'
+                  : !openCodeStatus?.available
+                    ? 'Configure OpenCode in Settings first'
+                    : !localCheckoutConfigured
+                      ? 'Choose a local checkout for this repository in Settings first'
+                      : `Work on ${activeFinding.publicId} in an isolated OpenCode worktree`
+              }
             >
-              {openCodeBusy ? 'Opening…' : 'Reopen in Terminal'}
+              {openCodeBusy
+                ? 'Opening…'
+                : activeFinding
+                  ? `Open ${activeFinding.publicId} in OpenCode`
+                  : 'Select a finding for OpenCode'}
             </button>
-            <button
-              className="btn small-btn"
-              onClick={() => void syncOpenCode()}
-              disabled={openCodeBusy || busy}
-            >
-              {openCodeBusy ? 'Working…' : 'Sync back'}
-            </button>
-          </div>
-        ) : (
-          <button
-            className="btn subtle small-btn"
-            onClick={() => void startOpenCode()}
-            disabled={
-              openCodeBusy ||
-              busy ||
-              !activeFinding ||
-              !openCodeStatus?.available ||
-              !localCheckoutConfigured
-            }
-            title={
-              !activeFinding
-                ? 'Choose Chat about this finding from a finding card first'
-                : !openCodeStatus?.available
-                  ? 'Configure OpenCode in Settings first'
-                  : !localCheckoutConfigured
-                    ? 'Choose a local checkout for this repository in Settings first'
-                    : `Work on ${activeFinding.publicId} in an isolated OpenCode worktree`
-            }
-          >
-            {openCodeBusy
-              ? 'Opening…'
-              : activeFinding
-                ? `Open ${activeFinding.publicId} in OpenCode`
-                : 'Select a finding for OpenCode'}
-          </button>
-        )}
+          ))}
         <button
           className="btn subtle small-btn"
           onClick={() => void clear()}

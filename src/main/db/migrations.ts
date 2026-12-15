@@ -389,6 +389,34 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // so subsequent publishes include only newer work.
   (db) => {
     db.exec(`ALTER TABLE opencode_handoffs ADD COLUMN last_pushed_commit TEXT`)
+  },
+  // v19 -> existing profiles all belong to Azure DevOps.
+  (db) => {
+    db.exec(`
+      ALTER TABLE repository_profiles RENAME TO repository_profiles_v18;
+      CREATE TABLE repository_profiles (
+        id TEXT PRIMARY KEY,
+        nickname TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(nickname)) > 0),
+        ado_org TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(ado_org)) > 0),
+        ado_project TEXT NOT NULL COLLATE NOCASE,
+        ado_repo TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(ado_repo)) > 0),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        archived_at TEXT,
+        my_identity TEXT NOT NULL DEFAULT '',
+        local_checkout_path TEXT NOT NULL DEFAULT '',
+        provider TEXT NOT NULL DEFAULT 'azure',
+        CHECK ((provider = 'azure' AND length(trim(ado_project)) > 0)
+            OR (provider = 'github' AND ado_project = '')),
+        UNIQUE (provider, ado_org, ado_project, ado_repo)
+      );
+      INSERT INTO repository_profiles
+        SELECT id, nickname, ado_org, ado_project, ado_repo, created_at, archived_at,
+               my_identity, local_checkout_path, 'azure'
+        FROM repository_profiles_v18;
+      DROP TABLE repository_profiles_v18;
+      CREATE UNIQUE INDEX idx_repository_profiles_nickname_active
+        ON repository_profiles(nickname) WHERE archived_at IS NULL;
+    `)
   }
 ]
 

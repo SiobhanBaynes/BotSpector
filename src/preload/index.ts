@@ -49,6 +49,11 @@ export interface LoginStatus {
 const api = {
   // settings
   getSettings: (): Promise<IpcResult<Settings>> => ipcRenderer.invoke(IPC.settingsGet),
+  listGitHubRepositories: (
+    token: string,
+    includeOrganizations: boolean
+  ): Promise<IpcResult<string[]>> =>
+    ipcRenderer.invoke(IPC.githubRepositories, token, includeOrganizations),
   saveSettings: (partial: Partial<Pick<Settings, 'model'>>): Promise<IpcResult<Settings>> =>
     ipcRenderer.invoke(IPC.settingsSave, partial),
   saveRepositoryProfile: (

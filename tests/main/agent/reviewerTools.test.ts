@@ -5,13 +5,14 @@ vi.mock('../../../src/main/copilot/client', () => ({ complete: vi.fn() }))
 vi.mock('../../../src/main/mcp/adoClient', () => ({ listTools: vi.fn() }))
 vi.mock('../../../src/main/mcp/adoService', () => ({ getPullRequestContext: vi.fn() }))
 vi.mock('../../../src/main/logger', () => ({
-  logger: { info: vi.fn(), warn: vi.fn() }
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }))
 
 import { complete } from '../../../src/main/copilot/client'
 import { listTools } from '../../../src/main/mcp/adoClient'
 import { getPullRequestContext } from '../../../src/main/mcp/adoService'
-import { isReadOnlyReviewTool, reviewPullRequest } from '../../../src/main/agent/reviewer'
+import { reviewPullRequest } from '../../../src/main/agent/reviewer'
+import { azureDevOps, isReadOnlyReviewTool } from '../../../src/main/providers/azureDevOps'
 
 describe('reviewer tool safety', () => {
   it.each([
@@ -34,6 +35,32 @@ describe('reviewer tool safety', () => {
       vi.mocked(getPullRequestContext).mockResolvedValue({ summary: 'Test pull request' })
     })
 
+    it('uses only the selected provider and rejects calls outside its advertised tools', async () => {
+      const provider = {
+        name: 'GitHub',
+        getPullRequestContext: vi.fn().mockResolvedValue({ summary: 'GitHub PR' }),
+        listReadTools: async () => [{ name: 'read_file', description: 'Read', parameters: {} }],
+        callReadTool: vi.fn().mockResolvedValue('file contents')
+      }
+      vi.mocked(complete)
+        .mockResolvedValueOnce({
+          content: null,
+          toolCalls: [
+            { id: '1', name: 'read_file', arguments: '{"path":"index.ts"}' },
+            { id: '2', name: 'post_comment', arguments: '{}' }
+          ]
+        })
+        .mockResolvedValueOnce({ content: '{"findings":[]}', toolCalls: [] })
+
+      await reviewPullRequest(provider, 42, 'test-model')
+
+      expect(provider.getPullRequestContext).toHaveBeenCalledWith(42)
+      expect(provider.callReadTool).toHaveBeenCalledTimes(1)
+      expect(provider.callReadTool).toHaveBeenCalledWith('read_file', { path: 'index.ts' })
+      expect(getPullRequestContext).not.toHaveBeenCalled()
+      expect(listTools).not.toHaveBeenCalled()
+    })
+
     it('normalizes findings with missing or nullable optional fields', async () => {
       vi.mocked(complete).mockResolvedValue({
         toolCalls: [],
@@ -52,7 +79,7 @@ describe('reviewer tool safety', () => {
         })
       })
 
-      const result = await reviewPullRequest(42, 'test-model')
+      const result = await reviewPullRequest(azureDevOps, 42, 'test-model')
 
       expect(result.findings).toEqual([
         {
@@ -82,7 +109,7 @@ describe('reviewer tool safety', () => {
         })
       })
 
-      await expect(reviewPullRequest(42, 'test-model')).rejects.toThrow(
+      await expect(reviewPullRequest(azureDevOps, 42, 'test-model')).rejects.toThrow(
         'The model did not return valid JSON findings.'
       )
       expect(complete).toHaveBeenCalledTimes(2)
@@ -121,7 +148,7 @@ describe('reviewer tool safety', () => {
         })
 
       await expect(
-        reviewPullRequest(42, 'test-model', undefined, undefined, [], [existing])
+        reviewPullRequest(azureDevOps, 42, 'test-model', undefined, undefined, [], [existing])
       ).resolves.toMatchObject({
         findings: [],
         additions: [{ publicId: 'F-001', note: 'Same issue' }]

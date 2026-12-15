@@ -1,12 +1,6 @@
 import { z } from 'zod'
-import {
-  complete,
-  type AgentMessage,
-  type ReasoningEffort,
-  type ToolDefinition
-} from '../copilot/client'
-import { callTool, listTools } from '../mcp/adoClient'
-import { getPullRequestContext } from '../mcp/adoService'
+import { complete, type AgentMessage, type ReasoningEffort } from '../copilot/client'
+import type { ReviewProvider } from '../providers/reviewProvider'
 import { logger } from '../logger'
 import { FINDING_BUCKETS } from '../../shared/types'
 import type {
@@ -21,14 +15,14 @@ import type {
 import type { FindingContribution, NewFinding } from '../db/repo'
 
 /**
- * The review agent: feeds a PR to the selected Copilot model with the Azure
- * DevOps MCP tools available, and returns structured findings grouped into
+ * The review agent: feeds a PR to the selected Copilot model with the provider's
+ * read tools available, and returns structured findings grouped into
  * severity buckets.
  */
 
 // The editable part of the agent instructions (shown/edited in Settings).
 export const DEFAULT_REVIEW_INSTRUCTIONS = `You are a meticulous but pragmatic senior code reviewer.
-You review Azure DevOps pull requests and report findings.
+You review pull requests and report findings.
 
 Rules for your report:
 - Group every finding into exactly one bucket: "Blocking", "High", "Medium", "Low", or "Nit".
@@ -39,7 +33,7 @@ Rules for your report:
 - Only report real, substantiated issues. Do not invent problems. An empty list is fine.`
 
 // The fixed output-format contract, always appended so edits can't break parsing.
-const OUTPUT_FORMAT_INSTRUCTIONS = `You have tools to read the pull request and its files from Azure DevOps. The
+const OUTPUT_FORMAT_INSTRUCTIONS = `You have tools to read the pull request and its files. The
 changed files are already listed in the provided context — read the specific
 ones you need with the file-content tool. Do NOT try to fetch the entire pull
 request diff or all changes in one call; work file by file. When you are finished,
@@ -100,80 +94,6 @@ function normalizeBucket(raw: string): (typeof FINDING_BUCKETS)[number] {
   return match ?? 'Medium'
 }
 
-// Tools that return the entire PR at once are excluded: their payloads are
-// often >1M chars, get truncated to a useless fragment, and the model then
-// re-calls them and burns its whole turn budget. The changed-file list is
-// already in the seed context, and the model reads specifics via the
-// file-content tool.
-const EXCLUDED_TOOLS = [/pull_request_changes/i]
-
-// The review agent gets only explicitly recognized read operations. A denylist
-// cannot safely keep pace with write aliases such as pipelines_run_pipeline.
-const READ_ONLY_REVIEW_TOOLS = new Set([
-  'repo_list_repos_by_project',
-  'repo_list_pull_requests_by_repo_or_project',
-  'repo_list_branches_by_repo',
-  'repo_list_my_branches_by_repo',
-  'repo_list_pull_request_threads',
-  'repo_list_pull_request_thread_comments',
-  'repo_get_repo_by_name_or_id',
-  'repo_get_branch_by_name',
-  'repo_get_pull_request_by_id',
-  'repo_get_pull_request_changes',
-  'repo_search_commits',
-  'repo_list_pull_requests_by_commits',
-  'repo_list_directory',
-  'repo_get_file_content',
-  'search_code',
-  'search_wiki',
-  'search_workitem',
-  'pipelines_get_builds',
-  'pipelines_get_build_changes',
-  'pipelines_get_build_definitions',
-  'pipelines_get_build_definition_revisions',
-  'pipelines_get_build_log',
-  'pipelines_get_build_log_by_id',
-  'pipelines_get_build_status',
-  'pipelines_get_run',
-  'pipelines_list_runs',
-  'pipelines_list_artifacts',
-  'core_list_project_teams',
-  'core_list_projects',
-  'core_get_identity_ids',
-  'work_list_team_iterations',
-  'work_list_iterations',
-  'work_get_team_capacity',
-  'work_get_iteration_capacities',
-  'work_get_team_settings',
-  'wit_my_work_items',
-  'wit_list_backlogs',
-  'wit_list_backlog_work_items',
-  'wit_get_work_item',
-  'wit_get_work_items_batch_by_ids',
-  'wit_list_work_item_comments',
-  'wit_list_work_item_revisions',
-  'wit_get_work_items_for_iteration',
-  'wit_get_work_item_type',
-  'wit_get_query',
-  'wit_get_query_results_by_id',
-  'wit_query_by_wiql',
-  'wiki_list_wikis',
-  'wiki_get_wiki',
-  'wiki_list_pages',
-  'wiki_get_page',
-  'wiki_get_page_content',
-  'advsec_get_alerts',
-  'advsec_get_alert_details',
-  'testplan_show_test_results_from_build_id',
-  'testplan_list_test_cases',
-  'testplan_list_test_plans',
-  'testplan_list_test_suites'
-])
-
-export function isReadOnlyReviewTool(name: string): boolean {
-  return READ_ONLY_REVIEW_TOOLS.has(name.toLowerCase())
-}
-
 // Compile a skill's tool allowlist (substring patterns, matched
 // case-insensitively) into regexes. Empty / undefined means "no extra filter".
 function compileToolAllowlist(patterns: string[] | undefined): RegExp[] | undefined {
@@ -184,22 +104,17 @@ function compileToolAllowlist(patterns: string[] | undefined): RegExp[] | undefi
     .map((p) => new RegExp(p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'))
 }
 
-async function mcpToolsAsDefinitions(toolAllowlist?: string[]): Promise<ToolDefinition[]> {
-  const tools = await listTools()
+async function prepareReviewTools(provider: ReviewProvider, toolAllowlist?: string[]) {
+  const available = await provider.listReadTools()
   const allow = compileToolAllowlist(toolAllowlist)
-  return (
-    tools
-      .filter((t) => !EXCLUDED_TOOLS.some((re) => re.test(t.name)))
-      // Applied before any skill allowlist, so imported instructions cannot
-      // expand the review agent beyond known read operations.
-      .filter((t) => isReadOnlyReviewTool(t.name))
-      .filter((t) => (allow ? allow.some((re) => re.test(t.name)) : true))
-      .map((t) => ({
-        name: t.name,
-        description: t.description.slice(0, 1024),
-        parameters: (t.inputSchema as Record<string, unknown>) ?? { type: 'object' }
-      }))
-  )
+  const tools = available.filter((t) => !allow || allow.some((re) => re.test(t.name)))
+  return {
+    tools,
+    callTool(name: string, args: Record<string, unknown>) {
+      if (!tools.some((tool) => tool.name === name)) throw new Error(`Unavailable tool: ${name}`)
+      return provider.callReadTool(name, args)
+    }
+  }
 }
 
 export type ProgressFn = (message: string) => void
@@ -245,7 +160,7 @@ function buildPriorCommentsBlock(priorComments: PostedComment[]): string {
     const header = `- [${c.findingPublicId ?? 'prev'} · ${c.bucket ?? 'n/a'}] ${
       c.findingTitle ?? ''
     }`.trim()
-    const status = `  Status on Azure DevOps: ${threadStatusLabel(c.threadStatus)}`
+    const status = `  Thread status: ${threadStatusLabel(c.threadStatus)}`
     const comment = `  Comment we posted: ${c.commentText}`
     const discussion =
       c.replies.length > 0
@@ -293,7 +208,8 @@ function buildReviewDepthBlock(depth: ReviewDepth): string {
 }
 
 export async function reviewPullRequest(
-  adoPrId: number,
+  provider: ReviewProvider,
+  prNumber: number,
   model: string,
   instructions?: string,
   onProgress: ProgressFn = () => {},
@@ -304,10 +220,10 @@ export async function reviewPullRequest(
 ): Promise<{ findings: NewFinding[]; additions: FindingContribution[]; raw: string }> {
   const profile = REVIEW_PROFILES[depth]
   onProgress('Gathering pull request context…')
-  const context = await getPullRequestContext(adoPrId)
-  const tools = await mcpToolsAsDefinitions(skill?.toolAllowlist)
+  const context = await provider.getPullRequestContext(prNumber)
+  const { tools, callTool } = await prepareReviewTools(provider, skill?.toolAllowlist)
   if (skill) {
-    logger.info(`review pr#${adoPrId}: using skill "${skill.id}"`, {
+    logger.info(`review pr#${prNumber}: using skill "${skill.id}"`, {
       filePatterns: skill.filePatterns?.length ?? 0,
       toolAllowlist: skill.toolAllowlist?.length ?? 0,
       toolCount: tools.length
@@ -323,12 +239,12 @@ export async function reviewPullRequest(
     {
       role: 'user',
       content:
-        `Review pull request #${adoPrId}. Here is the context already gathered.\n\n` +
+        `Review pull request #${prNumber}. Here is the context already gathered.\n\n` +
         `${context.summary || '(no details fetched; use tools to gather them)'}` +
         `${buildReviewDepthBlock(depth)}` +
         `${buildSkillFocusBlock(skill)}` +
         `${buildPriorCommentsBlock(priorComments)}\n\n` +
-        `Use the available Azure DevOps tools to inspect changed files as needed, then ` +
+        `Use the available ${provider.name} tools to inspect changed files as needed, then ` +
         `produce your JSON findings report.`
     }
   ]
@@ -336,7 +252,7 @@ export async function reviewPullRequest(
   let finalContent: string | null = null
 
   for (let i = 0; i < profile.maxToolIterations; i++) {
-    logger.info(`review pr#${adoPrId}: model turn ${i + 1}/${profile.maxToolIterations}`, {
+    logger.info(`review pr#${prNumber}: model turn ${i + 1}/${profile.maxToolIterations}`, {
       model,
       depth
     })
@@ -348,23 +264,23 @@ export async function reviewPullRequest(
     })
 
     if (result.toolCalls.length > 0) {
-      logger.info(`review pr#${adoPrId}: ${result.toolCalls.length} tool call(s)`, {
+      logger.info(`review pr#${prNumber}: ${result.toolCalls.length} tool call(s)`, {
         tools: result.toolCalls.map((c) => c.name)
       })
       messages.push({ role: 'assistant', content: result.content, toolCalls: result.toolCalls })
       for (const call of result.toolCalls) {
-        onProgress(`Reading Azure DevOps: ${call.name}…`)
+        onProgress(`Reading ${provider.name}: ${call.name}…`)
         let toolResult: string
         const startedAt = Date.now()
         try {
           const args = call.arguments ? JSON.parse(call.arguments) : {}
           toolResult = await callTool(call.name, args)
           logger.info(
-            `review pr#${adoPrId}: tool ${call.name} ok (${Date.now() - startedAt}ms, ${toolResult.length} chars)`
+            `review pr#${prNumber}: tool ${call.name} ok (${Date.now() - startedAt}ms, ${toolResult.length} chars)`
           )
         } catch (e) {
           toolResult = `Error: ${(e as Error).message}`
-          logger.error(`review pr#${adoPrId}: tool ${call.name} failed`, {
+          logger.error(`review pr#${prNumber}: tool ${call.name} failed`, {
             error: (e as Error).message
           })
         }
@@ -384,7 +300,7 @@ export async function reviewPullRequest(
     }
 
     finalContent = result.content ?? ''
-    logger.info(`review pr#${adoPrId}: model finished after ${i + 1} turn(s)`, {
+    logger.info(`review pr#${prNumber}: model finished after ${i + 1} turn(s)`, {
       contentChars: finalContent.length
     })
     break
@@ -435,7 +351,7 @@ export async function reviewPullRequest(
   // raised: overlaps become "+1" contributions on the existing finding; the rest
   // stay as new findings from this model.
   onProgress('Reconciling with other agents’ findings…')
-  const merged = await mergeAgainstExisting(report.findings, existingFindings, model, adoPrId)
+  const merged = await mergeAgainstExisting(report.findings, existingFindings, model, prNumber)
   return { findings: merged.findings, additions: merged.additions, raw: finalContent }
 }
 
@@ -525,7 +441,7 @@ async function mergeAgainstExisting(
   candidates: NewFinding[],
   existing: Finding[],
   model: string,
-  adoPrId: number
+  prNumber: number
 ): Promise<{ findings: NewFinding[]; additions: FindingContribution[] }> {
   if (existing.length === 0 || candidates.length === 0) {
     return { findings: candidates, additions: [] }
@@ -536,7 +452,7 @@ async function mergeAgainstExisting(
 
   const existingIds = new Set(existing.map((f) => f.publicId))
   logger.info(
-    `review pr#${adoPrId}: merging ${candidates.length} new candidate(s) against ${existing.length} existing finding(s)`,
+    `review pr#${prNumber}: merging ${candidates.length} new candidate(s) against ${existing.length} existing finding(s)`,
     {
       model
     }
@@ -563,7 +479,7 @@ async function mergeAgainstExisting(
     const parsed = mergeReportSchema.safeParse(JSON.parse(raw))
     if (parsed.success) decisions = parsed.data.decisions
   } catch (e) {
-    logger.warn(`review pr#${adoPrId}: merge step failed, keeping all candidates as new`, {
+    logger.warn(`review pr#${prNumber}: merge step failed, keeping all candidates as new`, {
       error: (e as Error).message
     })
   }
@@ -591,7 +507,7 @@ async function mergeAgainstExisting(
     }
   }
   logger.info(
-    `review pr#${adoPrId}: merge kept ${findings.length} new finding(s), converted ${additions.length} to contribution(s)`
+    `review pr#${prNumber}: merge kept ${findings.length} new finding(s), converted ${additions.length} to contribution(s)`
   )
   return { findings, additions }
 }
@@ -628,9 +544,9 @@ function extractJsonObject(text: string): string {
 // ---- single-shot helpers for per-finding actions ----
 
 const CHAT_SYSTEM_PROMPT = `You are a helpful, knowledgeable assistant embedded in a code-review tool.
-You answer a reviewer's questions about one specific Azure DevOps pull request.
+You answer a reviewer's questions about one specific pull request.
 You are given the PR's context, the current review findings, and any comments
-posted in previous reviews. You also have Azure DevOps tools to read the changed
+posted in previous reviews. You also have tools to read the changed
 files and other PR details on demand — use them when you need specifics you don't
 already have. Be concise, practical, and honest. Use plain language, reference
 finding IDs and file paths where helpful, and say when you're unsure.
@@ -656,24 +572,25 @@ function looksLikeIntentOnly(content: string): boolean {
  * over the reviewer's message history and returns the assistant's reply.
  */
 export async function chatAboutPullRequest(
+  provider: ReviewProvider,
   input: {
-    adoPrId: number
+    prNumber: number
     findingsSummary: string
     priorComments: PostedComment[]
     history: ChatMessage[]
   },
   model: string
 ): Promise<string> {
-  const { adoPrId, findingsSummary, priorComments, history } = input
-  const context = await getPullRequestContext(adoPrId)
-  const tools = await mcpToolsAsDefinitions()
+  const { prNumber, findingsSummary, priorComments, history } = input
+  const context = await provider.getPullRequestContext(prNumber)
+  const { tools, callTool } = await prepareReviewTools(provider)
 
   const messages: AgentMessage[] = [
     { role: 'system', content: CHAT_SYSTEM_PROMPT },
     {
       role: 'system',
       content:
-        `Context for pull request #${adoPrId}:\n\n` +
+        `Context for pull request #${prNumber}:\n\n` +
         `${context.summary || '(no details fetched; use tools to gather them)'}\n\n` +
         `Current review findings:\n${findingsSummary || '(no review has been run yet)'}` +
         `${buildPriorCommentsBlock(priorComments)}`
@@ -760,11 +677,12 @@ Respond with ONLY a JSON object of this exact shape (no prose, no markdown fence
  * returns a NewFinding ready to persist.
  */
 export async function extractFindingFromChat(
-  input: { adoPrId: number; assistantMessage: string; history: ChatMessage[] },
+  provider: ReviewProvider,
+  input: { prNumber: number; assistantMessage: string; history: ChatMessage[] },
   model: string
 ): Promise<NewFinding> {
-  const { adoPrId, assistantMessage, history } = input
-  const context = await getPullRequestContext(adoPrId)
+  const { prNumber, assistantMessage, history } = input
+  const context = await provider.getPullRequestContext(prNumber)
 
   const recent = history
     .slice(-6)
@@ -776,7 +694,7 @@ export async function extractFindingFromChat(
     {
       role: 'user',
       content:
-        `Pull request #${adoPrId} context:\n\n` +
+        `Pull request #${prNumber} context:\n\n` +
         `${context.summary || '(no details available)'}\n\n` +
         `Recent conversation:\n${recent}\n\n` +
         `Turn the following assistant message into one finding:\n\n${assistantMessage}`
@@ -913,14 +831,15 @@ export async function explainFinding(finding: Finding, model: string): Promise<s
 }
 
 export async function explainPullRequest(
-  adoPrId: number,
+  provider: ReviewProvider,
+  prNumber: number,
   model: string,
   description: string,
   onProgress: ProgressFn = () => {}
 ): Promise<string> {
   onProgress('Gathering pull request context…')
-  const context = await getPullRequestContext(adoPrId)
-  const tools = await mcpToolsAsDefinitions()
+  const context = await provider.getPullRequestContext(prNumber)
+  const { tools, callTool } = await prepareReviewTools(provider)
 
   const messages: AgentMessage[] = [
     {
@@ -937,7 +856,7 @@ export async function explainPullRequest(
     {
       role: 'user',
       content:
-        `Explain pull request #${adoPrId}. Here is the context already gathered.\n\n` +
+        `Explain pull request #${prNumber}. Here is the context already gathered.\n\n` +
         `${context.summary || '(no details fetched; use tools to gather them)'}\n\n` +
         `Author-provided description (a hint only — may be inaccurate or empty):\n` +
         `${description.trim() || '(no description provided)'}\n\n` +
@@ -951,7 +870,7 @@ export async function explainPullRequest(
     if (result.toolCalls.length > 0) {
       messages.push({ role: 'assistant', content: result.content, toolCalls: result.toolCalls })
       for (const call of result.toolCalls) {
-        onProgress(`Reading Azure DevOps: ${call.name}…`)
+        onProgress(`Reading ${provider.name}: ${call.name}…`)
         let toolResult: string
         try {
           const args = call.arguments ? JSON.parse(call.arguments) : {}

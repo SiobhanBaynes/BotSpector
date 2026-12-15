@@ -57,6 +57,7 @@ export function setSetting(key: string, value: string): void {
 }
 
 interface RepositoryProfileRow {
+  provider: RepositoryProfile['provider']
   id: string
   nickname: string
   ado_org: string
@@ -68,6 +69,7 @@ interface RepositoryProfileRow {
 
 function mapRepositoryProfile(row: RepositoryProfileRow): RepositoryProfile {
   return {
+    provider: row.provider,
     id: row.id,
     nickname: row.nickname,
     adoOrg: row.ado_org,
@@ -79,15 +81,22 @@ function mapRepositoryProfile(row: RepositoryProfileRow): RepositoryProfile {
 }
 
 function normalizeRepositoryProfile(input: RepositoryProfileInput): RepositoryProfileInput {
+  const provider = input.provider ?? 'azure'
   const normalized = {
+    provider,
     nickname: input.nickname.trim(),
     adoOrg: input.adoOrg.trim(),
-    adoProject: input.adoProject.trim(),
+    // GitHub profiles use owner/repo without an Azure project.
+    adoProject: provider === 'github' ? '' : input.adoProject.trim(),
     adoRepo: input.adoRepo.trim(),
     myIdentity: input.myIdentity.trim(),
     localCheckoutPath: input.localCheckoutPath?.trim() ?? ''
   }
   if (!normalized.nickname) throw new Error('Repository nickname is required.')
+  if (provider === 'github') {
+    if (!normalized.adoOrg || !normalized.adoRepo) throw new Error('Select a GitHub repository.')
+    return normalized
+  }
   if (!normalized.adoOrg) throw new Error('Azure DevOps organization is required.')
   if (!normalized.adoProject) throw new Error('Azure DevOps project is required.')
   if (!normalized.adoRepo) throw new Error('Azure DevOps repository is required.')
@@ -98,7 +107,7 @@ function profileFromDb(profileId: string, includeArchived = false): RepositoryPr
   const archivedClause = includeArchived ? '' : 'AND archived_at IS NULL'
   const row = getDb()
     .prepare(
-      `SELECT id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
+      `SELECT id, nickname, provider, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
        FROM repository_profiles
        WHERE id = ? ${archivedClause}`
     )
@@ -124,7 +133,7 @@ function projectActiveProfile(profile: RepositoryProfile | null): void {
 export function listRepositoryProfiles(): RepositoryProfile[] {
   const rows = getDb()
     .prepare(
-      `SELECT id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
+      `SELECT id, nickname, provider, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
        FROM repository_profiles
        WHERE archived_at IS NULL
        ORDER BY nickname COLLATE NOCASE, id`
@@ -184,16 +193,21 @@ export function saveRepositoryProfile(
   return db.transaction(() => {
     const current = profileId ? profileFromDb(profileId) : null
     if (profileId && !current) throw new Error('Repository profile not found.')
+    if (current && current.provider !== normalized.provider) {
+      throw new Error('Add a new profile to change repository provider.')
+    }
 
     const sourceOwner = db
       .prepare(
         `SELECT id, archived_at
          FROM repository_profiles
-         WHERE ado_org = ? AND ado_project = ? AND ado_repo = ?`
+         WHERE provider = ? AND ado_org = ? AND ado_project = ? AND ado_repo = ?`
       )
-      .get(normalized.adoOrg, normalized.adoProject, normalized.adoRepo) as
+      .get(normalized.provider, normalized.adoOrg, normalized.adoProject, normalized.adoRepo) as
       { id: string; archived_at: string | null } | undefined
     if (sourceOwner && sourceOwner.id !== profileId && sourceOwner.archived_at === null) {
+      if (normalized.provider === 'github')
+        throw new Error('That GitHub repository already has a profile.')
       throw new Error('That Azure DevOps repository already has a profile.')
     }
 
@@ -253,8 +267,8 @@ export function saveRepositoryProfile(
     } else {
       db.prepare(
         `INSERT INTO repository_profiles
-           (id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+           (id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path, provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         targetId,
         normalized.nickname,
@@ -262,7 +276,8 @@ export function saveRepositoryProfile(
         normalized.adoProject,
         normalized.adoRepo,
         normalized.myIdentity,
-        normalized.localCheckoutPath
+        normalized.localCheckoutPath,
+        normalized.provider
       )
     }
 

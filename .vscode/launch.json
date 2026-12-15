@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "BotSpector (Electron)",
+      "type": "node",
+      "request": "launch",
+      "preLaunchTask": "BotSpector: build for debugging",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/electron/dist/electron",
+      "osx": {
+        "runtimeExecutable": "${workspaceFolder}/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+      },
+      "windows": {
+        "runtimeExecutable": "${workspaceFolder}/node_modules/electron/dist/electron.exe"
+      },
+      "args": ["."],
+      "env": {
+        "BOTSPECTOR_USER_DATA_DIR": "${userHome}/.botspector-dev",
+        "ELECTRON_RUN_AS_NODE": null,
+        "ELECTRON_RENDERER_URL": null
+      },
+      "console": "integratedTerminal",
+      "outFiles": ["${workspaceFolder}/out/main/**/*.js"],
+      "skipFiles": ["<node_internals>/**", "${workspaceFolder}/node_modules/**"]
+    }
+  ]
+}

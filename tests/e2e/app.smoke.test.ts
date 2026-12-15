@@ -204,6 +204,60 @@ test('launches the BotSpector desktop shell', async () => {
       'Web'
     ])
     expect(JSON.stringify(invalidCopies.settings)).not.toContain('web-credential-for-smoke-test')
+
+    await app.evaluate(() => {
+      globalThis.fetch = async (input) => {
+        const url = new URL(String(input))
+        if (url.origin !== 'https://api.github.com') throw new Error('Unexpected API host')
+        if (url.pathname === '/user') return Response.json({ login: 'reviewer' })
+        if (url.pathname === '/user/repos' && url.searchParams.get('affiliation') === 'owner')
+          return Response.json([{ full_name: 'reviewer/personal' }])
+        if (
+          url.pathname === '/user/repos' &&
+          url.searchParams.get('affiliation') === 'owner,organization_member'
+        )
+          return Response.json([
+            { full_name: 'reviewer/personal' },
+            { full_name: 'org/site' },
+            { full_name: `org/${'long-name-'.repeat(9)}` }
+          ])
+        if (url.pathname === '/repos/org/site/pulls')
+          return Response.json([
+            {
+              number: 42,
+              title: 'GitHub change',
+              user: { login: 'author' },
+              state: 'open',
+              html_url: 'https://github.com/org/site/pull/42',
+              updated_at: '2026-01-01T00:00:00Z',
+              head: { ref: 'topic', sha: 'abc' },
+              base: { ref: 'main', sha: 'def' }
+            }
+          ])
+        throw new Error(`Unexpected request: ${url.pathname}`)
+      }
+    })
+    await window.getByRole('button', { name: 'Add repository' }).click()
+    await editor.getByLabel('Provider').selectOption('github')
+    await expect(editor.getByLabel('Reuse PAT from')).toHaveCount(0)
+    await editor.getByLabel('GitHub personal access token').fill('github-smoke-credential')
+    await editor.getByRole('button', { name: 'Load repositories' }).click()
+    const options = editor.getByLabel('Select repository').locator('option')
+    await expect(options).toHaveText(['Choose a repository', 'reviewer/personal'])
+    await editor.getByLabel('Include organisation repositories').check()
+    await expect(options).toHaveCount(4)
+    expect(await editor.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await editor.getByLabel('Select repository').selectOption('org/site')
+    await editor.getByRole('button', { name: 'Save repository' }).click()
+    await repositorySelector.selectOption({ label: 'GitHub: site' })
+    await expect(repositorySelector.locator('option:checked')).toHaveText('GitHub: site')
+    const queue = await window.evaluate(() =>
+      (globalThis as typeof globalThis & { api: PreloadApi }).api.listPullRequests()
+    )
+    expect(queue).toMatchObject({
+      ok: true,
+      data: [{ adoPrId: 42, title: 'GitHub change', headCommit: 'abc' }]
+    })
   } finally {
     await app.close()
     rmSync(userDataDir, { recursive: true, force: true })

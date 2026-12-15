@@ -10,6 +10,7 @@ import type {
 import { Markdown } from './Markdown'
 
 interface Props {
+  github: boolean
   finding: Finding
   model: string
   onChanged: () => Promise<void> | void
@@ -87,6 +88,7 @@ const THREAD_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
 ]
 
 export function FindingCard({
+  github,
   finding,
   model,
   onChanged,
@@ -902,7 +904,7 @@ export function FindingCard({
             <button className="btn" onClick={explain} disabled={busy !== null}>
               {busy === 'explain' ? '…' : 'Explain this finding'}
             </button>
-            {finding.filePath && (
+            {!github && finding.filePath && (
               <button className="btn" onClick={viewCode} disabled={busy !== null}>
                 {busy === 'code' ? '…' : showCode ? 'Hide code' : 'View code'}
               </button>
@@ -924,7 +926,7 @@ export function FindingCard({
                 💬 Chat about this finding
               </button>
             )}
-            {!openCodeHandoff && (
+            {!github && !openCodeHandoff && (
               <button className="btn" onClick={openCode} disabled={busy !== null}>
                 {busy === 'opencode-open' ? 'Opening…' : 'Open in OpenCode'}
               </button>
@@ -932,14 +934,16 @@ export function FindingCard({
             <button className="btn" onClick={draft} disabled={busy !== null || posted}>
               {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
             </button>
-            <button
-              className="btn primary"
-              onClick={post}
-              disabled={busy !== null || !finding.comment || posted || dirty}
-              title={dirty ? 'Save your edits before posting' : undefined}
-            >
-              {busy === 'post' ? '…' : posted ? 'Posted' : 'Post to Azure DevOps'}
-            </button>
+            {!github && (
+              <button
+                className="btn primary"
+                onClick={post}
+                disabled={busy !== null || !finding.comment || posted || dirty}
+                title={dirty ? 'Save your edits before posting' : undefined}
+              >
+                {busy === 'post' ? '…' : posted ? 'Posted' : 'Post to Azure DevOps'}
+              </button>
+            )}
             <span className="spacer" />
             <button
               className={finding.status === 'accepted' ? 'btn subtle active-accept' : 'btn subtle'}

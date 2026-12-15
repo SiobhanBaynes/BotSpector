@@ -14,7 +14,7 @@ import { listUserSkills } from './skillStore'
 
 export const GENERAL_SKILL_ID = 'general'
 
-const UI_SKILL_INSTRUCTIONS = `You are a senior UI/UX engineer reviewing an Azure DevOps pull request.
+const UI_SKILL_INSTRUCTIONS = `You are a senior UI/UX engineer reviewing a pull request.
 You focus on the user interface, not the backend or infrastructure.
 
 Focus areas:
@@ -35,7 +35,7 @@ Rules for your report:
 - Where possible, include the file path and line number the finding relates to.
 - Only report real, substantiated issues. Do not invent problems. An empty list is fine.`
 
-const SECURITY_SKILL_INSTRUCTIONS = `You are an application security engineer reviewing an Azure DevOps pull request.
+const SECURITY_SKILL_INSTRUCTIONS = `You are an application security engineer reviewing a pull request.
 You focus on finding real security vulnerabilities, not general code quality.
 
 Focus areas (OWASP Top 10 and related):

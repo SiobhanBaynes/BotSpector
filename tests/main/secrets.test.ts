@@ -55,6 +55,19 @@ describe('secret storage', () => {
     ])
   })
 
+  it('keeps GitHub repository tokens separate from Copilot and Azure credentials', () => {
+    secrets.setGithubToken('copilot-token')
+    secrets.setAdoPat('a', 'azure-token')
+    secrets.setGitHubPat('a', 'repository-token')
+    expect(secrets.getGitHubPat('a')).toBe('repository-token')
+    expect(secrets.getGitHubPat('b')).toBeNull()
+    expect(secrets.getGithubToken()).toBe('copilot-token')
+    expect(secrets.getAdoPat('a')).toBe('azure-token')
+    expect(readFileSync(join(state.userDataDir, 'secrets.json'), 'utf-8')).not.toContain(
+      'repository-token'
+    )
+  })
+
   it('does not persist credentials when secure storage is unavailable', () => {
     state.encryptionAvailable = false
 

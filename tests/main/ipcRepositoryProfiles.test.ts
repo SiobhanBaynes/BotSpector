@@ -40,6 +40,7 @@ import { disconnect } from '../../src/main/mcp/adoClient'
 import { registerIpcHandlers } from '../../src/main/ipc'
 
 const source: RepositoryProfile = {
+  provider: 'azure',
   id: 'source',
   nickname: 'Web',
   adoOrg: 'contoso',

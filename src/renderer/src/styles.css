@@ -396,6 +396,28 @@ h1 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 12px;
 }
+.settings .repository-profile-editor-fields select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.settings .github-include-organizations {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.github-include-organizations input {
+  width: auto;
+  margin: 0;
+}
+.github-repository-picker {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+}
 .repository-profile-editor-fields .repository-pat-field {
   grid-column: 1 / -1;
 }
@@ -432,7 +454,8 @@ h1 {
 .integration-actions {
   gap: 8px;
 }
-.repository-detect-identity {
+.repository-detect-identity,
+.github-repository-picker .btn {
   align-self: end;
   justify-self: start;
   margin-bottom: 12px;

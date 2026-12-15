@@ -19,6 +19,9 @@ interface Props {
 
 export function SettingsView({ settings, onChange, theme, onThemeChange }: Props): JSX.Element {
   const [repositoryProfileId, setRepositoryProfileId] = useState<string | null>(null)
+  const [github, setGithub] = useState(false)
+  const [githubRepos, setGithubRepos] = useState<string[]>([])
+  const [includeOrganizations, setIncludeOrganizations] = useState(false)
   const [repositoryEditorMode, setRepositoryEditorMode] = useState<'add' | 'edit' | null>(null)
   const [repositoryNickname, setRepositoryNickname] = useState('')
   const [adoOrg, setAdoOrg] = useState('')
@@ -212,6 +215,7 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
   }
 
   function closeRepositoryProfileEditor(): void {
+    setGithubRepos([])
     setRepositoryEditorMode(null)
     setRepositoryProfileId(null)
     setRepositoryNickname('')
@@ -230,6 +234,8 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
       return
     }
     setRepositoryEditorMode('edit')
+    setGithub(profile.provider === 'github')
+    setGithubRepos([])
     setRepositoryProfileId(profile.id)
     setRepositoryNickname(profile.nickname)
     setAdoOrg(profile.adoOrg)
@@ -249,6 +255,9 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
       return
     }
     setRepositoryEditorMode('add')
+    setIncludeOrganizations(false)
+    setGithub(false)
+    setGithubRepos([])
     setRepositoryProfileId(null)
     setRepositoryNickname('')
     setAdoOrg('')
@@ -262,11 +271,28 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
     setError(null)
   }
 
+  async function loadGitHubRepositories(withOrganizations: boolean): Promise<void> {
+    setBusy(true)
+    setError(null)
+    setGithubRepos([])
+    const result = await window.api.listGitHubRepositories(pat.trim(), withOrganizations)
+    setBusy(false)
+    if (!result.ok) setError(result.error)
+    else if (!result.data.length)
+      setError(
+        withOrganizations
+          ? 'No repositories available to this GitHub token.'
+          : 'No personal repositories found. Try including organisation repositories.'
+      )
+    else setGithubRepos(result.data)
+  }
+
   async function saveRepositoryProfile(): Promise<void> {
     const nickname = repositoryNickname.trim()
     setBusy(true)
     setError(null)
     const res = await window.api.saveRepositoryProfile(repositoryProfileId, {
+      provider: github ? 'github' : 'azure',
       nickname: repositoryNickname,
       adoOrg,
       adoProject,
@@ -361,6 +387,31 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
       <div className="repository-profile-editor" id={editorId}>
         <h3>{heading}</h3>
         <div className="repository-profile-editor-fields">
+          {repositoryEditorMode === 'add' && (
+            <label>
+              Provider
+              <select
+                disabled={busy}
+                value={github ? 'github' : 'azure'}
+                onChange={(event) => {
+                  setGithub(event.target.value === 'github')
+                  setIncludeOrganizations(false)
+                  setGithubRepos([])
+                  setPat('')
+                  setPatSourceProfileId('')
+                  setAdoOrg('')
+                  setAdoProject('')
+                  setAdoRepo('')
+                  setMyIdentity('')
+                  setLocalCheckoutPath('')
+                  setError(null)
+                }}
+              >
+                <option value="azure">Azure DevOps</option>
+                <option value="github">GitHub</option>
+              </select>
+            </label>
+          )}
           <label>
             Nickname
             <input
@@ -369,104 +420,201 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
               placeholder="Website"
             />
           </label>
-          <label>
-            Organization
-            <input
-              value={adoOrg}
-              onChange={(event) => setAdoOrg(event.target.value)}
-              placeholder="contoso"
-            />
-          </label>
-          <label>
-            Project
-            <input
-              value={adoProject}
-              onChange={(event) => setAdoProject(event.target.value)}
-              placeholder="MyProject"
-            />
-          </label>
-          <label>
-            Repository
-            <input
-              value={adoRepo}
-              onChange={(event) => setAdoRepo(event.target.value)}
-              placeholder="my-repo"
-            />
-          </label>
-          <label className="repository-checkout-field">
-            Local checkout <span className="muted">(optional, required for OpenCode)</span>
-            <span className="path-picker">
-              <input
-                value={localCheckoutPath}
-                onChange={(event) => setLocalCheckoutPath(event.target.value)}
-                placeholder="Choose a local Git checkout"
-                spellCheck={false}
-              />
-              <button className="btn" type="button" onClick={chooseLocalCheckout} disabled={busy}>
-                Choose…
-              </button>
-            </span>
-          </label>
-          <label>
-            Your identity
-            <input
-              value={myIdentity}
-              onChange={(event) => setMyIdentity(event.target.value)}
-              placeholder="e.g. Siobhan B"
-            />
-          </label>
-          <button
-            className="btn repository-detect-identity"
-            onClick={detectIdentity}
-            disabled={busy || repositoryEditorMode !== 'edit' || !hasStoredPat}
-          >
-            Detect from Azure DevOps
-          </button>
-          {repositoryEditorMode === 'add' && patSources.length > 0 && (
-            <label className="repository-pat-field">
-              Reuse PAT from
-              <select
-                value={patSourceProfileId}
-                onChange={(event) => {
-                  setPatSourceProfileId(event.target.value)
-                  setPat('')
-                }}
-                disabled={busy}
+          {github ? (
+            <>
+              <label className="repository-pat-field">
+                GitHub personal access token
+                <input
+                  type="password"
+                  disabled={busy}
+                  value={pat}
+                  autoComplete="off"
+                  placeholder={
+                    repositoryProfileId
+                      ? 'Leave blank to keep the saved token'
+                      : 'Fine-grained token'
+                  }
+                  onChange={(event) => {
+                    setPat(event.target.value)
+                    setGithubRepos([])
+                  }}
+                />
+              </label>
+              {repositoryProfileId ? (
+                <p>
+                  GitHub: {adoOrg}/{adoRepo}
+                </p>
+              ) : (
+                <>
+                  <label className="github-include-organizations">
+                    <input
+                      type="checkbox"
+                      checked={includeOrganizations}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const checked = event.target.checked
+                        setIncludeOrganizations(checked)
+                        setError(null)
+                        if (githubRepos.length) void loadGitHubRepositories(checked)
+                      }}
+                    />
+                    Include organisation repositories
+                  </label>
+                  <div className="github-repository-picker">
+                    <button
+                      className="btn"
+                      disabled={busy || !pat.trim()}
+                      onClick={() => void loadGitHubRepositories(includeOrganizations)}
+                    >
+                      Load repositories
+                    </button>
+                    {githubRepos.length > 0 && (
+                      <label>
+                        Select repository
+                        <select
+                          value={`${adoOrg}/${adoRepo}`}
+                          onChange={(event) => {
+                            const [owner, name] = event.target.value.split('/')
+                            setAdoOrg(owner)
+                            setAdoRepo(name)
+                            if (!repositoryNickname || repositoryNickname === adoRepo)
+                              setRepositoryNickname(name)
+                          }}
+                        >
+                          <option value="/">Choose a repository</option>
+                          {githubRepos.map((name) => (
+                            <option key={name}>{name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  <label>
+                    Owner
+                    <input value={adoOrg} onChange={(event) => setAdoOrg(event.target.value)} />
+                  </label>
+                  <label>
+                    Repository
+                    <input value={adoRepo} onChange={(event) => setAdoRepo(event.target.value)} />
+                  </label>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <label>
+                Organization
+                <input
+                  value={adoOrg}
+                  onChange={(event) => setAdoOrg(event.target.value)}
+                  placeholder="contoso"
+                />
+              </label>
+              <label>
+                Project
+                <input
+                  value={adoProject}
+                  onChange={(event) => setAdoProject(event.target.value)}
+                  placeholder="MyProject"
+                />
+              </label>
+              <label>
+                Repository
+                <input
+                  value={adoRepo}
+                  onChange={(event) => setAdoRepo(event.target.value)}
+                  placeholder="my-repo"
+                />
+              </label>
+              <label className="repository-checkout-field">
+                Local checkout <span className="muted">(optional, required for OpenCode)</span>
+                <span className="path-picker">
+                  <input
+                    value={localCheckoutPath}
+                    onChange={(event) => setLocalCheckoutPath(event.target.value)}
+                    placeholder="Choose a local Git checkout"
+                    spellCheck={false}
+                  />
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={chooseLocalCheckout}
+                    disabled={busy}
+                  >
+                    Choose…
+                  </button>
+                </span>
+              </label>
+              <label>
+                Your identity
+                <input
+                  value={myIdentity}
+                  onChange={(event) => setMyIdentity(event.target.value)}
+                  placeholder="e.g. Siobhan B"
+                />
+              </label>
+              <button
+                className="btn repository-detect-identity"
+                onClick={detectIdentity}
+                disabled={busy || repositoryEditorMode !== 'edit' || !hasStoredPat}
               >
-                <option value="">Enter a new PAT</option>
-                {patSources.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.nickname} ({profile.adoOrg}/{profile.adoProject}/{profile.adoRepo})
-                  </option>
-                ))}
-              </select>
-            </label>
+                Detect from Azure DevOps
+              </button>
+              {repositoryEditorMode === 'add' && patSources.length > 0 && (
+                <label className="repository-pat-field">
+                  Reuse PAT from
+                  <select
+                    value={patSourceProfileId}
+                    onChange={(event) => {
+                      setPatSourceProfileId(event.target.value)
+                      setPat('')
+                    }}
+                    disabled={busy}
+                  >
+                    <option value="">Enter a new PAT</option>
+                    {patSources.map((profile) => (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.nickname} ({profile.adoOrg}/{profile.adoProject}/{profile.adoRepo})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="repository-pat-field">
+                Personal Access Token
+                <input
+                  type="password"
+                  value={pat}
+                  onChange={(event) => setPat(event.target.value)}
+                  disabled={!!patSourceProfileId}
+                  placeholder={
+                    patSourceProfileId
+                      ? 'The selected PAT will be copied securely when you save'
+                      : repositoryEditorMode === 'edit' && hasStoredPat
+                        ? 'Stored securely; enter a new PAT to replace it'
+                        : 'Paste PAT (Code: Read; Pull Request: Read)'
+                  }
+                />
+              </label>
+            </>
           )}
-          <label className="repository-pat-field">
-            Personal Access Token
-            <input
-              type="password"
-              value={pat}
-              onChange={(event) => setPat(event.target.value)}
-              disabled={!!patSourceProfileId}
-              placeholder={
-                patSourceProfileId
-                  ? 'The selected PAT will be copied securely when you save'
-                  : repositoryEditorMode === 'edit' && hasStoredPat
-                    ? 'Stored securely; enter a new PAT to replace it'
-                    : 'Paste PAT (Code: Read; Pull Request: Read)'
-              }
-            />
-          </label>
         </div>
-        <p className="muted small">
-          Identity marks and filters your pull requests for this profile. The PAT is encrypted and
-          stored separately for each repository profile. When adding a repository, reuse a saved PAT
-          or enter a new one. Reusing copies the PAT; later changes to either profile do not affect
-          the other. Leave it blank when editing to keep the stored PAT. Repository details become
-          fixed after pull requests are stored, keeping review history attached to the right
-          repository.
-        </p>
+        {github ? (
+          <p className="muted small">
+            Grant read access to Contents and Pull requests. Load repositories or enter the owner
+            and repository directly. BotSpector checks access on save and encrypts the token
+            separately from Copilot.
+          </p>
+        ) : (
+          <p className="muted small">
+            Identity marks and filters your pull requests for this profile. The PAT is encrypted and
+            stored separately for each repository profile. When adding a repository, reuse a saved
+            PAT or enter a new one. Reusing copies the PAT; later changes to either profile do not
+            affect the other. Leave it blank when editing to keep the stored PAT. Repository details
+            become fixed after pull requests are stored, keeping review history attached to the
+            right repository.
+          </p>
+        )}
         <div className="row repository-profile-editor-actions">
           <button
             className="btn primary"
@@ -475,7 +623,7 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
               busy ||
               !repositoryNickname.trim() ||
               !adoOrg.trim() ||
-              !adoProject.trim() ||
+              (github ? !repositoryProfileId && !pat.trim() : !adoProject.trim()) ||
               !adoRepo.trim()
             }
           >
@@ -702,7 +850,7 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
       <section className="card">
         <div className="settings-section-heading">
           <div>
-            <h2>Azure DevOps repositories</h2>
+            <h2>Repositories</h2>
             <p className="muted">
               Name repositories so you can switch between them from the sidebar.
             </p>
@@ -736,7 +884,9 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
                     <div className="repository-profile-details">
                       <strong>{profile.nickname}</strong>
                       <span>
-                        {profile.adoOrg} / {profile.adoProject} / {profile.adoRepo}
+                        {profile.provider === 'github'
+                          ? `GitHub: ${profile.adoOrg}/${profile.adoRepo}`
+                          : `Azure DevOps: ${profile.adoOrg} / ${profile.adoProject} / ${profile.adoRepo}`}
                       </span>
                       <span>{profile.myIdentity || 'Identity not set'}</span>
                     </div>
@@ -744,8 +894,10 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
                       {profile.localCheckoutPath && (
                         <span className="badge on">Checkout linked</span>
                       )}
-                      <span className={profile.hasAdoPat ? 'badge on' : 'badge'}>
-                        {profile.hasAdoPat ? 'PAT saved' : 'PAT missing'}
+                      <span
+                        className={profile.hasAdoPat || profile.hasGitHubPat ? 'badge on' : 'badge'}
+                      >
+                        {profile.hasAdoPat || profile.hasGitHubPat ? 'PAT saved' : 'PAT missing'}
                       </span>
                       {profile.id === settings.activeRepositoryProfileId && (
                         <span className="badge on">Active</span>

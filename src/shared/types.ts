@@ -20,6 +20,7 @@ export type ReviewStatus =
 export type ReviewDepth = 'quick' | 'intensive'
 
 export interface RepositoryProfile {
+  provider: 'azure' | 'github'
   id: string
   nickname: string
   adoOrg: string
@@ -31,9 +32,11 @@ export interface RepositoryProfile {
 
 export interface RepositoryProfileSummary extends RepositoryProfile {
   hasAdoPat: boolean
+  hasGitHubPat: boolean
 }
 
 export interface RepositoryProfileInput {
+  provider?: RepositoryProfile['provider']
   nickname: string
   adoOrg: string
   adoProject: string

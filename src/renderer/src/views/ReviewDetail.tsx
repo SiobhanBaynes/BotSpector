@@ -22,6 +22,7 @@ import { ChatTab } from './ChatTab'
 import { AdoCommentsTab } from './AdoCommentsTab'
 
 interface Props {
+  github: boolean
   prId: number
   defaultModel: string
   localCheckoutConfigured: boolean
@@ -38,6 +39,7 @@ type StatusFilter = 'all' | FindingStatus
 type Tab = 'review' | 'files' | 'comments' | 'chat'
 
 export function ReviewDetail({
+  github,
   prId,
   defaultModel,
   localCheckoutConfigured,
@@ -199,6 +201,7 @@ export function ReviewDetail({
   // Fetch live Azure DevOps state (status, draft, reviewer votes) separately so
   // its network latency doesn't hold up the main review load.
   useEffect(() => {
+    if (github) return
     let active = true
     void window.api.getAdoDetails(prId).then((res) => {
       if (active && res.ok) setAdoDetails(res.data)
@@ -206,7 +209,7 @@ export function ReviewDetail({
     return () => {
       active = false
     }
-  }, [prId])
+  }, [prId, github])
 
   useEffect(() => {
     const unsub = window.api.onReviewProgress((p) => {
@@ -325,13 +328,13 @@ export function ReviewDetail({
     setError(null)
     const [prRes, adoRes] = await Promise.all([
       window.api.refreshPullRequest(prId),
-      window.api.getAdoDetails(prId)
+      github ? null : window.api.getAdoDetails(prId)
     ])
     setRefreshingPr(false)
     if (prRes.ok) {
       if (prRes.data) setPr(prRes.data)
     } else setError(prRes.error)
-    if (adoRes.ok) setAdoDetails(adoRes.data)
+    if (adoRes?.ok) setAdoDetails(adoRes.data)
   }
 
   async function explainPr(): Promise<void> {
@@ -426,7 +429,11 @@ export function ReviewDetail({
           className="btn"
           onClick={() => void refreshPr()}
           disabled={refreshingPr}
-          title="Reload this PR from Azure DevOps (title, description, votes, draft, head commit)"
+          title={
+            github
+              ? 'Reload this PR from GitHub'
+              : 'Reload this PR from Azure DevOps (title, description, votes, draft, head commit)'
+          }
         >
           {refreshingPr ? (
             <>
@@ -511,7 +518,7 @@ export function ReviewDetail({
           <div className="pr-meta muted small">
             {pr.author} · {pr.sourceBranch} → {pr.targetBranch} ·{' '}
             <a href={pr.url} target="_blank" rel="noreferrer">
-              Open in Azure DevOps
+              Open in {github ? 'GitHub' : 'Azure DevOps'}
             </a>
           </div>
 
@@ -611,15 +618,22 @@ export function ReviewDetail({
         >
           Review{total > 0 ? ` (${total})` : ''}
         </button>
-        <button className={tab === 'files' ? 'tab active' : 'tab'} onClick={() => setTab('files')}>
-          Files
-        </button>
-        <button
-          className={tab === 'comments' ? 'tab active' : 'tab'}
-          onClick={() => setTab('comments')}
-        >
-          Comments
-        </button>
+        {!github && (
+          <>
+            <button
+              className={tab === 'files' ? 'tab active' : 'tab'}
+              onClick={() => setTab('files')}
+            >
+              Files
+            </button>
+            <button
+              className={tab === 'comments' ? 'tab active' : 'tab'}
+              onClick={() => setTab('comments')}
+            >
+              Comments
+            </button>
+          </>
+        )}
         <button className={tab === 'chat' ? 'tab active' : 'tab'} onClick={() => setTab('chat')}>
           Chat
         </button>
@@ -634,14 +648,16 @@ export function ReviewDetail({
       {error && <div className="banner err">{error}</div>}
 
       {/* Files tab stays mounted so it prefetches diffs in the background. */}
-      <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
-        <FilesTab
-          prId={prId}
-          model={defaultModel}
-          request={fileRequest}
-          onChatAbout={chatAboutChange}
-        />
-      </div>
+      {!github && (
+        <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
+          <FilesTab
+            prId={prId}
+            model={defaultModel}
+            request={fileRequest}
+            onChatAbout={chatAboutChange}
+          />
+        </div>
+      )}
 
       {tab === 'comments' && (
         <AdoCommentsTab
@@ -655,6 +671,7 @@ export function ReviewDetail({
       {/* Chat tab stays mounted so its conversation survives tab switches. */}
       <div style={{ display: tab === 'chat' ? 'block' : 'none' }}>
         <ChatTab
+          github={github}
           prId={prId}
           model={defaultModel}
           localCheckoutConfigured={localCheckoutConfigured}
@@ -737,11 +754,12 @@ export function ReviewDetail({
                 </h2>
                 {items.map((f) => (
                   <FindingCard
+                    github={github}
                     key={f.id}
                     finding={f}
                     model={defaultModel}
                     onChanged={load}
-                    onOpenInFiles={openInFiles}
+                    onOpenInFiles={github ? undefined : openInFiles}
                     onChatAbout={chatAboutFinding}
                     openCodeHandoff={
                       openCodeHandoffs.find((handoff) => handoff.findingId === f.id) ?? null

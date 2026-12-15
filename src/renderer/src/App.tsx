@@ -39,11 +39,13 @@ export function App(): JSX.Element {
     }
   }
 
+  const activeProfile = settings?.repositoryProfiles.find(
+    (profile) => profile.id === settings.activeRepositoryProfileId
+  )
+  const github = activeProfile?.provider === 'github'
+  const hasPat = github ? activeProfile.hasGitHubPat : settings?.hasAdoPat
   const configured =
-    !!settings &&
-    settings.copilotConnected &&
-    settings.hasAdoPat &&
-    !!settings.activeRepositoryProfileId
+    !!settings && settings.copilotConnected && hasPat && !!settings.activeRepositoryProfileId
 
   return (
     <div className="app">
@@ -63,6 +65,7 @@ export function App(): JSX.Element {
             {!settings?.repositoryProfiles.length && <option value="">No repositories</option>}
             {settings?.repositoryProfiles.map((profile) => (
               <option key={profile.id} value={profile.id}>
+                {profile.provider === 'github' ? 'GitHub: ' : ''}
                 {profile.nickname}
               </option>
             ))}
@@ -88,7 +91,7 @@ export function App(): JSX.Element {
         </nav>
         <div className="status">
           <StatusDot label="Copilot" on={!!settings?.copilotConnected} />
-          <StatusDot label="Repository PAT" on={!!settings?.hasAdoPat} />
+          <StatusDot label="Repository PAT" on={!!hasPat} />
           <div className="status-model">{settings?.model || 'No model selected'}</div>
           <div className="build-version" title={buildInfoTitle(BUILD_INFO)}>
             {compactBuildLabel(BUILD_INFO)}
@@ -109,8 +112,8 @@ export function App(): JSX.Element {
           <div className="empty">
             <h2>Let’s get BotSpector snooping 🔍</h2>
             <p>
-              First, sign in to GitHub Copilot, add a repository profile with its Azure DevOps PAT,
-              and pick a model in{' '}
+              First, sign in to GitHub Copilot, add a GitHub or Azure DevOps repository with its
+              PAT, and pick a model in{' '}
               <button className="link" onClick={() => setTab('settings')}>
                 Settings
               </button>
@@ -120,6 +123,7 @@ export function App(): JSX.Element {
         )}
         {tab === 'prs' && configured && selectedPrId === null && (
           <PrList
+            github={github}
             key={settings.activeRepositoryProfileId}
             myIdentity={settings.myIdentity}
             onOpen={setSelectedPrId}
@@ -127,6 +131,7 @@ export function App(): JSX.Element {
         )}
         {tab === 'prs' && configured && selectedPrId !== null && (
           <ReviewDetail
+            github={github}
             prId={selectedPrId}
             defaultModel={settings?.model ?? ''}
             localCheckoutConfigured={

@@ -64,6 +64,8 @@ import {
   replyToPullRequestThread,
   postPullRequestComment
 } from './mcp/adoService'
+import { azureDevOps } from './providers/azureDevOps'
+import { githubRepository, listGitHubRepositories } from './providers/github'
 import {
   assessFindingResolution,
   chatAboutPullRequest,
@@ -215,6 +217,7 @@ async function ensureOpenCodeHandoff(
 // PR status), not merely for kicking off an automated review. addSelf skips our
 // own PRs and no-ops if we're already a reviewer.
 async function ensureSelfReviewer(prId: number): Promise<void> {
+  if (repo.getCurrentRepositoryProfile()?.provider === 'github') return
   const pr = repo.getPullRequest(prId)
   if (!pr) return
   try {
@@ -251,6 +254,19 @@ async function syncCommentThreads(prId: number): Promise<void> {
   }
 }
 
+function currentGitHub() {
+  const profile = repo.getCurrentRepositoryProfile()
+  if (profile?.provider !== 'github') return null
+  const token = secrets.getGitHubPat(profile.id)
+  if (!token)
+    throw new Error('GitHub repository token unavailable. Update the profile in Settings.')
+  return githubRepository(token, profile.adoOrg, profile.adoRepo)
+}
+
+function reviewProvider(head?: string) {
+  return currentGitHub()?.review(head) ?? azureDevOps
+}
+
 function readSettings(): Settings {
   const activeRepositoryProfile = repo.getActiveRepositoryProfile()
   const activeRepositoryProfileId = activeRepositoryProfile?.id ?? null
@@ -260,7 +276,8 @@ function readSettings(): Settings {
     adoRepo: repo.getSetting('adoRepo'),
     repositoryProfiles: repo.listRepositoryProfiles().map((profile) => ({
       ...profile,
-      hasAdoPat: !!secrets.getAdoPat(profile.id)
+      hasAdoPat: profile.provider !== 'github' && !!secrets.getAdoPat(profile.id),
+      hasGitHubPat: profile.provider === 'github' && !!secrets.getGitHubPat(profile.id)
     })),
     activeRepositoryProfileId,
     model: repo.getSetting('model'),
@@ -295,10 +312,25 @@ function handleFinding<Args extends unknown[], Result>(
 }
 
 export function registerIpcHandlers(): void {
-  secrets.migrateLegacyAdoPat(repo.listRepositoryProfiles().map((profile) => profile.id))
+  secrets.migrateLegacyAdoPat(
+    repo
+      .listRepositoryProfiles()
+      .filter((profile) => profile.provider !== 'github')
+      .map((profile) => profile.id)
+  )
 
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (): IpcResult<Settings> => ok(readSettings()))
+  ipcMain.handle(
+    IPC.githubRepositories,
+    async (_e, token: string, includeOrganizations: boolean): Promise<IpcResult<string[]>> => {
+      try {
+        return ok(await listGitHubRepositories(token, includeOrganizations))
+      } catch (e) {
+        return fail(e)
+      }
+    }
+  )
 
   ipcMain.handle(
     IPC.settingsSave,
@@ -326,8 +358,26 @@ export function registerIpcHandlers(): void {
           throw new Error('Choose an existing PAT or enter a new PAT, not both.')
         }
         if (pat || patSourceProfileId) secrets.assertSecureStorageAvailable()
+        if (input.provider === 'github') {
+          if (patSourceProfileId || input.localCheckoutPath)
+            throw new Error('GitHub requires a separate repository token and no local checkout.')
+          const token = pat || (profileId && secrets.getGitHubPat(profileId))
+          if (!token) throw new Error('Enter a GitHub repository token.')
+          const login = await githubRepository(
+            token,
+            input.adoOrg.trim(),
+            input.adoRepo.trim()
+          ).validate()
+          const saved = repo.saveRepositoryProfile(profileId, { ...input, myIdentity: login })
+          if (pat) secrets.setGitHubPat(saved.id, pat)
+          return ok(readSettings())
+        }
         if (patSourceProfileId) {
-          if (!repo.listRepositoryProfiles().some((profile) => profile.id === patSourceProfileId)) {
+          if (
+            !repo
+              .listRepositoryProfiles()
+              .some((profile) => profile.id === patSourceProfileId && profile.provider !== 'github')
+          ) {
             throw new Error('The repository profile selected for PAT reuse no longer exists.')
           }
           pat = secrets.getAdoPat(patSourceProfileId) ?? ''
@@ -386,6 +436,7 @@ export function registerIpcHandlers(): void {
       try {
         repo.deleteRepositoryProfile(profileId)
         secrets.setAdoPat(profileId, null)
+        secrets.setGitHubPat(profileId, null)
         await disconnectAdoClients()
         return ok(readSettings())
       } catch (e) {
@@ -605,14 +656,15 @@ export function registerIpcHandlers(): void {
       const activeProfile = repo.getActiveRepositoryProfile()
       if (!activeProfile) throw new Error('Select a repository profile first.')
       return await repo.withRepositoryProfile(activeProfile.id, async () => {
-        const prs = await listPullRequests()
+        const github = currentGitHub()
+        const prs = github ? await github.listPullRequests() : await listPullRequests()
         // Reconcile: anything not in the active set becomes inactive (hidden).
         repo.markAllPullRequestsInactive(activeProfile.id)
         for (const pr of prs) repo.upsertPullRequest({ ...pr, repo: activeProfile.id })
         // A profile can be switched while this network request is in flight.
         // The fetched rows stay safely partitioned, but skip optional enrichment
         // once another profile owns the visible queue.
-        if (repo.getSetting('activeRepositoryProfileId') !== activeProfile.id) {
+        if (github || repo.getSetting('activeRepositoryProfileId') !== activeProfile.id) {
           return ok(repo.listPullRequests(activeProfile.id))
         }
         // Keep posted-comment reply counts fresh for the list badges. Run the
@@ -673,6 +725,7 @@ export function registerIpcHandlers(): void {
     try {
       let pr = repo.getPullRequest(prId)
       if (!pr) return ok(null)
+      if (repo.getCurrentRepositoryProfile()?.provider === 'github') return ok(pr)
 
       // The list tool often omits the description; fetch it on demand.
       if (!pr.description.trim()) {
@@ -712,6 +765,13 @@ export function registerIpcHandlers(): void {
       try {
         const existing = repo.getPullRequest(prId)
         if (!existing) return ok(null)
+        const github = currentGitHub()
+        if (github) {
+          const latest = await github.getPullRequest(existing.adoPrId)
+          repo.updatePullRequestSummary(prId, latest)
+          repo.updatePullRequestHeadCommit(prId, latest.headCommit)
+          return ok(repo.getPullRequest(prId))
+        }
 
         // Fetch the mutable PR fields, head commit and ADO metadata in parallel
         // — each is optional and failures shouldn't block the others.
@@ -891,7 +951,7 @@ export function registerIpcHandlers(): void {
         // Explain from the actual changes (diffs/files) via tools, using the
         // description only as a hint — it may be missing, wrong, or out of date.
         return ok(
-          await explainPullRequest(pr.adoPrId, model, pr.description, (message) =>
+          await explainPullRequest(reviewProvider(), pr.adoPrId, model, pr.description, (message) =>
             send(IPC.prExplainProgress, { prId, message })
           )
         )
@@ -1145,6 +1205,7 @@ export function registerIpcHandlers(): void {
       ]
     }
     const { findings, additions, raw } = await reviewPullRequest(
+      reviewProvider(headCommit),
       pr.adoPrId,
       model,
       instructions,
@@ -1176,6 +1237,13 @@ export function registerIpcHandlers(): void {
     const pr = repo.getPullRequest(prId)
     if (!pr) throw new Error('Pull request not found')
     let headCommit = pr.headCommit
+    const github = currentGitHub()
+    if (github) {
+      const latest = await github.getPullRequest(pr.adoPrId)
+      repo.updatePullRequestSummary(prId, latest)
+      repo.updatePullRequestHeadCommit(prId, latest.headCommit)
+      return latest.headCommit
+    }
     try {
       const fetched = await fetchPullRequestHeadCommit(pr.adoPrId)
       if (fetched) {
@@ -1219,7 +1287,7 @@ export function registerIpcHandlers(): void {
         repo.setReviewStatus(prId, 'reviewing')
         send(IPC.prReviewProgress, { prId, message: `Starting ${depth} review…` })
         logger.info(
-          `review started for pr id ${prId} (ADO #${pr.adoPrId}) with model ${model}, skill ${skillId}, depth ${depth}`
+          `review started for pr id ${prId} (#${pr.adoPrId}) with model ${model}, skill ${skillId}, depth ${depth}`
         )
 
         const headCommit = await captureHeadCommit(prId)
@@ -1279,7 +1347,7 @@ export function registerIpcHandlers(): void {
           message: `Starting ${depth} panel review with ${models.length} reviewer${models.length === 1 ? '' : 's'}…`
         })
         logger.info(
-          `panel review started for pr id ${prId} (ADO #${pr.adoPrId}) with models: ${models.join(', ')}, skill ${skillId}, depth ${depth}`
+          `panel review started for pr id ${prId} (#${pr.adoPrId}) with models: ${models.join(', ')}, skill ${skillId}, depth ${depth}`
         )
 
         const headCommit = await captureHeadCommit(prId)
@@ -1456,7 +1524,8 @@ export function registerIpcHandlers(): void {
           { role: 'user', content: text, findingId }
         ]
         const reply = await chatAboutPullRequest(
-          { adoPrId: pr.adoPrId, findingsSummary, priorComments, history },
+          reviewProvider(),
+          { prNumber: pr.adoPrId, findingsSummary, priorComments, history },
           model
         )
         // Only persist once the turn succeeds, so a failed call leaves no orphan.
@@ -1487,7 +1556,8 @@ export function registerIpcHandlers(): void {
         const model = resolveModel(modelArg)
         const history = repo.listChatMessages(prId)
         const draft = await extractFindingFromChat(
-          { adoPrId: pr.adoPrId, assistantMessage: text, history },
+          reviewProvider(),
+          { prNumber: pr.adoPrId, assistantMessage: text, history },
           model
         )
         const finding = repo.addManualFinding(prId, model, draft)
@@ -1524,7 +1594,8 @@ export function registerIpcHandlers(): void {
           `into a review finding:\n\n${conversation}`
 
         const draft = await extractFindingFromChat(
-          { adoPrId: pr.adoPrId, assistantMessage, history: [] },
+          reviewProvider(),
+          { prNumber: pr.adoPrId, assistantMessage, history: [] },
           model
         )
         // Prefer the thread's own anchor when the model didn't pick one — the
@@ -1960,6 +2031,8 @@ export function registerIpcHandlers(): void {
 
   handleFinding(IPC.findingPostComment, async (_e, findingId: number): Promise<IpcResult<null>> => {
     try {
+      if (repo.getCurrentRepositoryProfile()?.provider === 'github')
+        throw new Error('GitHub profiles are read-only.')
       const finding = repo.getFinding(findingId)
       if (!finding) throw new Error('Finding not found')
       if (!finding.comment) throw new Error('Draft a comment before posting')
