@@ -68,6 +68,37 @@ export interface GitHubReviewDraft {
   body: string
 }
 
+export interface PendingGitHubReview {
+  id: string
+  reviewId: number
+  commit: string | null
+  body: string
+  comments: {
+    id: string
+    path: string
+    line: number | null
+    body: string
+    outdated: boolean
+    reply: boolean
+  }[]
+}
+
+// An interrupted submission may already have staged some of the selected drafts.
+export function unstagedDrafts<T extends Pick<GitHubReviewDraft, 'path' | 'line' | 'body'>>(
+  drafts: T[],
+  pending: PendingGitHubReview
+): T[] {
+  const available = pending.comments.filter((c) => !c.outdated && !c.reply)
+  return drafts.filter((d) => {
+    const index = available.findIndex(
+      (c) => c.path === d.path && c.line === d.line && c.body.trim() === d.body.trim()
+    )
+    if (index < 0) return true
+    available.splice(index, 1)
+    return false
+  })
+}
+
 export interface GitHubReviewResult {
   url: string
   warning: string | null

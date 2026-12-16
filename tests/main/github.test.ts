@@ -94,6 +94,35 @@ function discussionApi(resolved = false) {
   return request
 }
 
+function pendingPage(
+  comments: { id: string; path: string; body: string; line: number | null }[] | null,
+  endCursor: string | null = null
+) {
+  const nodes = comments
+    ? [
+        {
+          viewerDidAuthor: true,
+          id: 'review-node',
+          fullDatabaseId: '6369954794',
+          body: 'Existing summary',
+          commit: { oid: 'earlier' },
+          comments: {
+            nodes: comments.map((c) => ({
+              ...c,
+              originalLine: c.line,
+              outdated: false,
+              replyTo: null
+            })),
+            pageInfo: { hasNextPage: !!endCursor, endCursor }
+          }
+        }
+      ]
+    : [{ viewerDidAuthor: false }]
+  return Response.json({
+    data: { repository: { pullRequest: { headRefOid: 'abc', reviews: { nodes } } } }
+  })
+}
+
 describe('GitHub repository access', () => {
   it.each(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const)(
     'submits a %s review against the confirmed commit only',
@@ -101,6 +130,7 @@ describe('GitHub repository access', () => {
       const request = mockApi()
       request.mockResolvedValueOnce(Response.json({ ...pr, draft: false }))
       if (event !== 'COMMENT') request.mockResolvedValueOnce(Response.json({ login: 'other' }))
+      request.mockResolvedValueOnce(pendingPage(null))
       request.mockResolvedValueOnce(
         Response.json({ html_url: 'https://github.com/org/one/pull/12#review' })
       )
@@ -110,7 +140,9 @@ describe('GitHub repository access', () => {
       ).resolves.toMatchObject({
         url: 'https://github.com/org/one/pull/12#review'
       })
-      const writes = request.mock.calls.filter(([, init]) => init?.method === 'POST')
+      const writes = request.mock.calls.filter(
+        ([url, init]) => init?.method === 'POST' && !String(url).endsWith('/graphql')
+      )
       expect(writes).toHaveLength(1)
       expect(writes[0][0]).toBe('https://api.github.com/repos/org/one/pulls/12/reviews')
       expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
@@ -144,6 +176,7 @@ describe('GitHub repository access', () => {
 
   it('sends selected drafts in one review and matches only its threads regardless of order', async () => {
     const request = reviewApi()
+      .mockResolvedValueOnce(pendingPage(null))
       .mockResolvedValueOnce(
         Response.json({ id: 31, html_url: 'https://github.com/org/one/pull/12#review' })
       )
@@ -162,7 +195,9 @@ describe('GitHub repository access', () => {
         [2, 9]
       ])
     )
-    const writes = request.mock.calls.filter(([, init]) => init?.method === 'POST')
+    const writes = request.mock.calls.filter(
+      ([url, init]) => init?.method === 'POST' && !String(url).endsWith('/graphql')
+    )
     expect(writes).toHaveLength(1)
     expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
       commit_id: 'abc',
@@ -173,6 +208,110 @@ describe('GitHub repository access', () => {
         { path: 'a.ts', line: 2, side: 'RIGHT', body: 'Second' }
       ]
     })
+  })
+
+  const existing = { id: 'existing', path: 'other.ts', line: null, body: 'File comment' }
+  const first = { id: 'first', path: 'a.ts', line: 1, body: 'First' }
+  const second = { id: 'second', path: 'a.ts', line: 2, body: 'Second' }
+
+  it('previews all pending pages and submits only new threads with the confirmed review', async () => {
+    const request = mockApi()
+      .mockResolvedValueOnce(pendingPage([existing], 'next'))
+      .mockResolvedValueOnce(pendingPage([first]))
+    const github = githubRepository('test', 'org', 'one')
+    const pending = await github.pendingReview(12)
+    expect(pending).toMatchObject({ body: 'Existing summary', comments: [existing, first] })
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body)).variables.cursor).toBe('next')
+    request
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            filename: 'a.ts',
+            status: 'added',
+            additions: 2,
+            deletions: 0,
+            patch: '@@ -0,0 +1,2 @@\n+one\n+two'
+          }
+        ])
+      )
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(pendingPage([existing, first]))
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            addPullRequestReviewThread: { thread: { comments: { nodes: [{ id: 'second' }] } } }
+          }
+        })
+      )
+      .mockResolvedValueOnce(pendingPage([existing, first, second]))
+      .mockResolvedValueOnce(
+        Response.json({ id: 6369954794, html_url: 'https://github.com/org/one/pull/12#review' })
+      )
+    const body = 'Existing summary\n\nNew summary'
+    await expect(
+      github.submitReview(12, 'abc', 'COMMENT', body, drafts, pending)
+    ).resolves.toMatchObject({ reviewId: 6369954794 })
+    expect(JSON.parse(String(request.mock.calls[6][1]?.body)).variables.input).toEqual({
+      pullRequestReviewId: 'review-node',
+      path: 'a.ts',
+      line: 2,
+      side: 'RIGHT',
+      body: 'Second'
+    })
+    expect(request.mock.calls[8][0]).toBe(
+      'https://api.github.com/repos/org/one/pulls/12/reviews/6369954794/events'
+    )
+    expect(JSON.parse(String(request.mock.calls[8][1]?.body))).toEqual({ event: 'COMMENT', body })
+    expect(request).toHaveBeenCalledTimes(9)
+  })
+
+  it('does not publish an unseen pending review or changed comments', async () => {
+    const request = mockApi().mockResolvedValueOnce(pendingPage([existing]))
+    const github = githubRepository('test', 'org', 'one')
+    const pending = await github.pendingReview(12)
+    for (const confirmed of [null, pending]) {
+      request
+        .mockResolvedValueOnce(Response.json(pr))
+        .mockResolvedValueOnce(pendingPage([{ ...existing, body: 'Changed' }]))
+      await expect(
+        github.submitReview(12, 'abc', 'COMMENT', 'Summary', [], confirmed)
+      ).rejects.toThrow('pending GitHub review changed')
+    }
+    expect(request).toHaveBeenCalledTimes(5)
+  })
+
+  it('leaves the review pending if another comment appears while staging', async () => {
+    const request = mockApi().mockResolvedValueOnce(pendingPage([existing]))
+    const github = githubRepository('test', 'org', 'one')
+    const pending = await github.pendingReview(12)
+    request
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            filename: 'a.ts',
+            status: 'added',
+            additions: 1,
+            deletions: 0,
+            patch: '@@ -0,0 +1 @@\n+one'
+          }
+        ])
+      )
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(pendingPage([existing]))
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            addPullRequestReviewThread: { thread: { comments: { nodes: [{ id: 'first' }] } } }
+          }
+        })
+      )
+      .mockResolvedValueOnce(pendingPage([existing, first, second]))
+    await expect(
+      github.submitReview(12, 'abc', 'COMMENT', 'Summary', [drafts[0]], pending)
+    ).rejects.toThrow('Review not submitted')
+    expect(request.mock.calls.some(([url]) => String(url).endsWith('/events'))).toBe(false)
   })
 
   it('rejects the whole review if even one anchor is outside the diff', async () => {

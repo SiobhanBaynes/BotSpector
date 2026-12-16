@@ -48,6 +48,11 @@ Copilot selects the review backend, not a GitHub repository connection.
   tick it in the review form. **Remove from review** keeps the draft.
   The selection lasts while you have that PR and commit open. The review
   summary updates with the number of selected comments until you edit it.
+  If you already have a pending GitHub review, BotSpector shows its summary
+  and comments. Tick **Submit this pending review** to publish them together
+  with your selected drafts. Otherwise finish it on GitHub and click **Reload
+  review**. If submission is interrupted, reload to check what GitHub saved
+  before retrying. Matching pending comments are not added twice.
   Check the selected comments, locations and commit
   before confirming. GitHub receives one review. Unchecked drafts stay local;
   file-only comments must be posted individually. On your own PRs and drafts

@@ -45,6 +45,7 @@ export const IPC = {
   prGetAdoDetails: 'pr:getAdoDetails',
   prSetVote: 'pr:setVote',
   prSubmitGitHubReview: 'pr:submitGitHubReview',
+  prPendingGitHubReview: 'pr:pendingGitHubReview',
   prSetAdoStatus: 'pr:setAdoStatus',
   prSetDraft: 'pr:setDraft',
   prReview: 'pr:review',

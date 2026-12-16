@@ -5,6 +5,7 @@ import type {
   FindingStatus,
   GitHubReviewDraft,
   GitHubReviewEvent,
+  PendingGitHubReview,
   OpenCodeHandoff,
   PostedComment,
   PrAdoDetails,
@@ -16,7 +17,7 @@ import type {
   ReviewSummary,
   Skill
 } from '../../../shared/types'
-import { FINDING_BUCKETS, needsFindingLine } from '../../../shared/types'
+import { FINDING_BUCKETS, needsFindingLine, unstagedDrafts } from '../../../shared/types'
 import { FindingCard } from '../components/FindingCard'
 import { Markdown } from '../components/Markdown'
 import { FilesTab, type FileRequest } from './FilesTab'
@@ -1340,6 +1341,24 @@ function GitHubReviewForm({
   const [open, setOpen] = useState(false)
   const [event, setEvent] = useState<GitHubReviewEvent>('COMMENT')
   const [editedBody, setEditedBody] = useState<string | null>(null)
+  const [pending, setPending] = useState<PendingGitHubReview | null>(null)
+  const [includePending, setIncludePending] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [checked, setChecked] = useState(false)
+  async function checkPending(): Promise<void> {
+    setChecking(true)
+    setChecked(false)
+    setIncludePending(false)
+    setError('')
+    const result = await window.api.pendingGitHubReview(pr.id)
+    setChecking(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setPending(result.data)
+    setChecked(true)
+  }
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
   const [warning, setWarning] = useState<string | null>(null)
@@ -1350,8 +1369,13 @@ function GitHubReviewForm({
           d.findingId === s.findingId && d.path === s.path && d.line === s.line && d.body === s.body
       )
   )
-  const count = `${selected.length} inline comment${selected.length === 1 ? '' : 's'}`
-  const body = editedBody ?? (selected.length ? `I've left ${count} for you to review.` : '')
+  const additions = pending ? unstagedDrafts(selected, pending).length : selected.length
+  const total = additions + (pending?.comments.length ?? 0)
+  const count = `${total} ${pending ? '' : 'inline '}comment${total === 1 ? '' : 's'}`
+  const body =
+    editedBody ?? (total && !pending?.body ? `I've left ${count} for you to review.` : '')
+  const summary = [pending?.body, body.trim()].filter(Boolean).join('\n\n')
+  const older = pending && pending.commit !== pr.headCommit
   const actions: Record<GitHubReviewEvent, string> = {
     COMMENT: 'Comment',
     APPROVE: 'Approve',
@@ -1361,21 +1385,31 @@ function GitHubReviewForm({
   async function submit(): Promise<void> {
     if (
       !window.confirm(
-        `${actions[event]} on ${pr.url} at ${pr.headCommit.slice(0, 8)} with ${count}?\n\n${body.trim()}`
+        `${actions[event]} on ${pr.url} at ${pr.headCommit.slice(0, 8)} with ${count}?${pending ? `\nThis publishes your pending GitHub review (${pending.comments.length} existing, ${additions} new).` : ''}\n\n${summary}`
       )
     )
       return
     setBusy(true)
     setError('')
-    const result = await window.api.submitGitHubReview(pr.id, pr.headCommit, event, body, selected)
+    const result = await window.api.submitGitHubReview(
+      pr.id,
+      pr.headCommit,
+      event,
+      summary,
+      selected,
+      pending
+    )
     setBusy(false)
     if (!result.ok) {
+      setChecked(false)
+      setIncludePending(false)
       setError(result.error)
       return
     }
     setUrl(result.data.url)
     setWarning(result.data.warning)
     setSelected([])
+    setPending(null)
     setOpen(false)
     setEditedBody(null)
     setEvent('COMMENT')
@@ -1386,15 +1420,15 @@ function GitHubReviewForm({
       <div className="ado-panel-row">
         <button
           className="btn"
-          disabled={busy}
+          disabled={busy || checking}
           onClick={() => {
-            setError('')
+            if (!open) void checkPending()
             setOpen(!open)
           }}
         >
           {open ? 'Hide review' : 'Submit GitHub review…'}
         </button>
-        {selected.length > 0 && <span className="muted small">{count} queued</span>}
+        {selected.length > 0 && <span className="muted small">{selected.length} queued</span>}
         {url && (
           <a href={url} target="_blank" rel="noreferrer">
             View submitted review
@@ -1404,6 +1438,63 @@ function GitHubReviewForm({
       {warning && <div className="banner warn">{warning}</div>}
       {open && (
         <>
+          <div className="ado-panel-row">
+            {checking ? (
+              <span role="status">Checking GitHub for a pending review…</span>
+            ) : (
+              <button className="btn small-btn" disabled={busy} onClick={() => void checkPending()}>
+                Reload review
+              </button>
+            )}
+            <a href={`${pr.url}/files`} target="_blank" rel="noreferrer">
+              Review on GitHub
+            </a>
+          </div>
+          {pending && checked && (
+            <div className="ado-panel">
+              <strong>
+                Your pending GitHub review ({pending.comments.length}{' '}
+                {pending.comments.length === 1 ? 'comment' : 'comments'})
+              </strong>
+              {older && (
+                <span className="muted small">
+                  Started on an earlier commit. Check these comments before publishing. Approval
+                  requires a fresh review.
+                </span>
+              )}
+              {pending.body && <div className="reply-text">{pending.body}</div>}
+              <div className="github-review-drafts">
+                {pending.comments.map((c) => (
+                  <div key={c.id} className="prior-comment">
+                    <span className="mono small">
+                      {c.path}
+                      {c.line ? `:${c.line}` : ''}
+                      {c.outdated ? ' (outdated)' : ''}
+                      {c.reply ? ' (reply)' : ''}
+                    </span>
+                    <span className="reply-text">{c.body}</span>
+                  </div>
+                ))}
+              </div>
+              {additions < selected.length && (
+                <span>Matching comments already in this review won’t be added twice.</span>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includePending}
+                  disabled={busy}
+                  onChange={(e) => setIncludePending(e.target.checked)}
+                />
+                Submit this pending review with {additions} new{' '}
+                {additions === 1 ? 'comment' : 'comments'}
+              </label>
+              <span className="muted small">
+                GitHub allows one pending review. To keep it separate, finish it on GitHub, then
+                reload here.
+              </span>
+            </div>
+          )}
           <span className="muted small">
             Select saved inline drafts to include. Unchecked drafts stay local. Post file-only
             comments individually.
@@ -1448,7 +1539,7 @@ function GitHubReviewForm({
               onChange={(e) => setEvent(e.target.value as GitHubReviewEvent)}
             >
               <option value="COMMENT">Comment</option>
-              <option value="APPROVE" disabled={commentOnly}>
+              <option value="APPROVE" disabled={commentOnly || !!older}>
                 Approve
               </option>
               <option value="REQUEST_CHANGES" disabled={commentOnly}>
@@ -1467,7 +1558,13 @@ function GitHubReviewForm({
             rows={3}
             value={body}
             disabled={busy}
-            placeholder={event === 'APPROVE' ? 'Optional review summary' : 'Review summary'}
+            placeholder={
+              pending?.body
+                ? 'Add to the pending summary (optional)'
+                : event === 'APPROVE'
+                  ? 'Optional review summary'
+                  : 'Review summary'
+            }
             onChange={(e) => setEditedBody(e.target.value)}
           />
           {error && <div className="banner err">{error}</div>}
@@ -1476,16 +1573,17 @@ function GitHubReviewForm({
               className="btn primary"
               disabled={
                 busy ||
+                !checked ||
+                (!!pending && !includePending) ||
+                (!!older && event === 'APPROVE') ||
                 changed ||
                 pr.reviewStatus === 'reviewing' ||
-                (event !== 'APPROVE' && !body.trim()) ||
+                (event !== 'APPROVE' && !summary.trim()) ||
                 (commentOnly && event !== 'COMMENT')
               }
               onClick={() => void submit()}
             >
-              {busy
-                ? 'Submitting…'
-                : `${actions[event]} on GitHub${selected.length ? ` (${count})` : ''}`}
+              {busy ? 'Submitting…' : `${actions[event]} on GitHub${total ? ` (${count})` : ''}`}
             </button>
           </div>
         </>

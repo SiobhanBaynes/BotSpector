@@ -1,10 +1,13 @@
 import { Octokit } from '@octokit/rest'
+import { isDeepStrictEqual } from 'node:util'
 import { parsePatch } from 'diff'
+import { unstagedDrafts } from '../../shared/types'
 import type {
   ChangedFile,
   FileDiff,
   GitHubReviewDraft,
   GitHubReviewEvent,
+  PendingGitHubReview,
   PrComment,
   PrCommentThread,
   PrThreadId
@@ -45,6 +48,52 @@ function commentSide(files: GitHubFile[], path: string, line: number | null): 'L
   }
   return side
 }
+
+interface PendingPage {
+  repository: {
+    pullRequest: {
+      headRefOid: string
+      reviews: {
+        nodes: {
+          id: string
+          fullDatabaseId: string
+          viewerDidAuthor: boolean
+          body: string
+          commit: { oid: string } | null
+          comments: {
+            pageInfo: { hasNextPage: boolean; endCursor: string | null }
+            nodes: {
+              id: string
+              path: string
+              body: string
+              line: number | null
+              originalLine: number | null
+              outdated: boolean
+              replyTo: { id: string } | null
+            }[]
+          }
+        }[]
+      }
+    }
+  }
+}
+
+const PENDING_QUERY = `query PendingReview($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$number) {
+      headRefOid
+      reviews(first:100, states:[PENDING]) {
+        nodes {
+          id fullDatabaseId viewerDidAuthor body commit { oid }
+          comments(first:100, after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id path body line originalLine outdated replyTo { id } }
+          }
+        }
+      }
+    }
+  }
+}`
 
 interface ReviewThread {
   id: string
@@ -227,6 +276,53 @@ export function githubRepository(token: string, owner: string, repo: string) {
     }
   }
 
+  async function pendingReview(
+    number: number,
+    expectedHead?: string
+  ): Promise<PendingGitHubReview | null> {
+    let cursor: string | null = null
+    let pending: PendingGitHubReview | null = null
+    for (;;) {
+      const data: PendingPage = await api.graphql<PendingPage>(PENDING_QUERY, {
+        ...repository,
+        number,
+        cursor
+      })
+      const pr = data.repository.pullRequest
+      if (expectedHead && pr.headRefOid !== expectedHead)
+        throw new Error('The PR changed. Refresh before submitting.')
+      const review = pr.reviews.nodes.find((r) => r.viewerDidAuthor)
+      if (!review && !pending) return null
+      if (!review || (pending && pending.id !== review.id))
+        throw new Error('The pending review changed. Reload the review.')
+      const reviewId = Number(review.fullDatabaseId)
+      if (!Number.isSafeInteger(reviewId) || reviewId <= 0)
+        throw new Error('GitHub did not return a valid pending review ID.')
+      pending ??= {
+        id: review.id,
+        reviewId,
+        body: review.body,
+        commit: review.commit?.oid ?? null,
+        comments: []
+      }
+      for (const c of review.comments.nodes) {
+        pending.comments.push({
+          id: c.id,
+          path: c.path,
+          body: c.body,
+          line: c.line ?? c.originalLine,
+          outdated: c.outdated,
+          reply: !!c.replyTo
+        })
+      }
+      const { pageInfo } = review.comments
+      if (!pageInfo.hasNextPage) return pending
+      if (!pageInfo.endCursor || pageInfo.endCursor === cursor)
+        throw new Error('GitHub returned an incomplete pending review.')
+      cursor = pageInfo.endCursor
+    }
+  }
+
   async function setThreadStatus(number: number, commentId: number, status: string) {
     if (status !== 'active' && status !== 'fixed')
       throw new Error('Choose Active or Resolved for a GitHub conversation.')
@@ -358,12 +454,14 @@ export function githubRepository(token: string, owner: string, repo: string) {
     reply,
     readFile,
     setThreadStatus,
+    pendingReview,
     async submitReview(
       pull_number: number,
       head: string,
       event: GitHubReviewEvent,
       body: string,
-      drafts: GitHubReviewDraft[] = []
+      drafts: GitHubReviewDraft[] = [],
+      confirmed: PendingGitHubReview | null = null
     ) {
       if (!['COMMENT', 'APPROVE', 'REQUEST_CHANGES'].includes(event)) {
         throw new Error('Choose a valid GitHub review action.')
@@ -387,6 +485,63 @@ export function githubRepository(token: string, owner: string, repo: string) {
           throw new Error('Choose a saved comment with a line number.')
         return { path, line, body, side: commentSide(files, path, line) }
       })
+      const pending = await pendingReview(pull_number, head)
+      if (!isDeepStrictEqual(pending, confirmed)) {
+        throw new Error(
+          'Your pending GitHub review changed. Reload it and check the comments before submitting.'
+        )
+      }
+      if (pending) {
+        if (event === 'APPROVE' && pending.commit !== head) {
+          throw new Error(
+            'This pending review started on another commit. Finish it before approving the latest changes.'
+          )
+        }
+        const additions = unstagedDrafts(comments, pending)
+        try {
+          const staged = new Set<string>()
+          for (const comment of additions) {
+            const result = await api.graphql<{
+              addPullRequestReviewThread: { thread: { comments: { nodes: { id: string }[] } } }
+            }>(
+              `mutation AddPendingThread($input:AddPullRequestReviewThreadInput!) {
+                addPullRequestReviewThread(input:$input) { thread { comments(first:1) { nodes { id } } } }
+              }`,
+              { input: { pullRequestReviewId: pending.id, ...comment } }
+            )
+            const id = result.addPullRequestReviewThread.thread.comments.nodes[0]?.id
+            if (!id) throw new Error('GitHub did not confirm the pending comment.')
+            staged.add(id)
+          }
+          if (additions.length) {
+            // Never publish edits or extra comments made elsewhere since confirmation.
+            const latest = await pendingReview(pull_number, head)
+            if (
+              !latest ||
+              latest.comments.length !== pending.comments.length + additions.length ||
+              !isDeepStrictEqual(
+                { ...latest, comments: latest.comments.filter((c) => !staged.has(c.id)) },
+                pending
+              ) ||
+              unstagedDrafts(comments, latest).length
+            ) {
+              throw new Error('The pending review changed while adding comments.')
+            }
+          }
+        } catch (error) {
+          throw new Error(
+            `Review not submitted. Some comments may already be pending on GitHub. Reload the review before retrying. ${error instanceof Error ? error.message : String(error)}`
+          )
+        }
+        const { data } = await api.pulls.submitReview({
+          ...repository,
+          pull_number,
+          review_id: pending.reviewId,
+          event,
+          body: body.trim() || undefined
+        })
+        return { url: data.html_url, reviewId: data.id }
+      }
       const { data } = await api.pulls.createReview({
         ...repository,
         pull_number,

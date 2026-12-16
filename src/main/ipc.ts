@@ -20,6 +20,7 @@ import type {
   GitHubReviewDraft,
   GitHubReviewEvent,
   GitHubReviewResult,
+  PendingGitHubReview,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -891,6 +892,19 @@ export function registerIpcHandlers(): void {
   const checkedLines = new Map<number, string>()
   const submittingReviews = new Set<number>()
   handlePullRequest(
+    IPC.prPendingGitHubReview,
+    async (_e, prId: number): Promise<IpcResult<PendingGitHubReview | null>> => {
+      try {
+        const pr = repo.getPullRequest(prId)
+        const github = currentGitHub()
+        if (!pr || !github) throw new Error('Select a GitHub pull request.')
+        return ok(await github.pendingReview(pr.adoPrId))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+  handlePullRequest(
     IPC.prSubmitGitHubReview,
     async (
       _e,
@@ -898,7 +912,8 @@ export function registerIpcHandlers(): void {
       head: string,
       event: GitHubReviewEvent,
       body: string,
-      drafts: GitHubReviewDraft[]
+      drafts: GitHubReviewDraft[],
+      pending: PendingGitHubReview | null
     ): Promise<IpcResult<GitHubReviewResult>> => {
       if (submittingReviews.has(prId)) return fail('A review is already being submitted.')
       const locked: number[] = []
@@ -920,7 +935,14 @@ export function registerIpcHandlers(): void {
           postingFindings.add(finding.id)
           locked.push(finding.id)
         }
-        const { url, reviewId } = await github.submitReview(pr.adoPrId, head, event, body, drafts)
+        const { url, reviewId } = await github.submitReview(
+          pr.adoPrId,
+          head,
+          event,
+          body,
+          drafts,
+          pending
+        )
         try {
           // Save the submission before any further requests, even if GitHub delays listing threads.
           if (drafts.length) {

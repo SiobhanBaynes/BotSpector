@@ -16,6 +16,7 @@ import type {
   GitHubReviewDraft,
   GitHubReviewEvent,
   GitHubReviewResult,
+  PendingGitHubReview,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -127,14 +128,17 @@ const api = {
     ipcRenderer.invoke(IPC.prGetAdoDetails, prId),
   setVote: (prId: number, vote: number): Promise<IpcResult<PrAdoDetails | null>> =>
     ipcRenderer.invoke(IPC.prSetVote, prId, vote),
+  pendingGitHubReview: (prId: number): Promise<IpcResult<PendingGitHubReview | null>> =>
+    ipcRenderer.invoke(IPC.prPendingGitHubReview, prId),
   submitGitHubReview: (
     prId: number,
     head: string,
     event: GitHubReviewEvent,
     body: string,
-    drafts: GitHubReviewDraft[]
+    drafts: GitHubReviewDraft[],
+    pending: PendingGitHubReview | null
   ): Promise<IpcResult<GitHubReviewResult>> =>
-    ipcRenderer.invoke(IPC.prSubmitGitHubReview, prId, head, event, body, drafts),
+    ipcRenderer.invoke(IPC.prSubmitGitHubReview, prId, head, event, body, drafts, pending),
   setAdoStatus: (
     prId: number,
     status: 'active' | 'abandoned'
