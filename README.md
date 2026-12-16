@@ -46,7 +46,8 @@ Copilot selects the review backend, not a GitHub repository connection.
   **Submit GitHub review** lets you comment, approve or request changes.
   Choose **Add to review** on a saved inline draft to queue it locally, or
   tick it in the review form. **Remove from review** keeps the draft.
-  The selection lasts while you have that PR and commit open.
+  The selection lasts while you have that PR and commit open. The review
+  summary updates with the number of selected comments until you edit it.
   Check the selected comments, locations and commit
   before confirming. GitHub receives one review. Unchecked drafts stay local;
   file-only comments must be posted individually. On your own PRs and drafts

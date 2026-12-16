@@ -1339,7 +1339,7 @@ function GitHubReviewForm({
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const [event, setEvent] = useState<GitHubReviewEvent>('COMMENT')
-  const [body, setBody] = useState('')
+  const [editedBody, setEditedBody] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
   const [warning, setWarning] = useState<string | null>(null)
@@ -1351,6 +1351,7 @@ function GitHubReviewForm({
       )
   )
   const count = `${selected.length} inline comment${selected.length === 1 ? '' : 's'}`
+  const body = editedBody ?? (selected.length ? `I've left ${count} for you to review.` : '')
   const actions: Record<GitHubReviewEvent, string> = {
     COMMENT: 'Comment',
     APPROVE: 'Approve',
@@ -1376,7 +1377,7 @@ function GitHubReviewForm({
     setWarning(result.data.warning)
     setSelected([])
     setOpen(false)
-    setBody('')
+    setEditedBody(null)
     setEvent('COMMENT')
     onSubmitted()
   }
@@ -1467,7 +1468,7 @@ function GitHubReviewForm({
             value={body}
             disabled={busy}
             placeholder={event === 'APPROVE' ? 'Optional review summary' : 'Review summary'}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => setEditedBody(e.target.value)}
           />
           {error && <div className="banner err">{error}</div>}
           <div className="ado-panel-row">
