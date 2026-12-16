@@ -421,6 +421,10 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // A review's sign-off commit can advance without moving the finding's original line.
   (db) => {
     db.exec(`ALTER TABLE findings ADD COLUMN source_commit TEXT`)
+  },
+  // An explicitly relocated comment can target a newer diff than the original finding.
+  (db) => {
+    db.exec(`ALTER TABLE findings ADD COLUMN anchor_commit TEXT`)
   }
 ]
 

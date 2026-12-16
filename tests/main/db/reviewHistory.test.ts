@@ -18,7 +18,7 @@ import {
   findingSourceCommit,
   markCommentPosted,
   markReviewDraftsPosted,
-  setMissingFindingLine,
+  setFindingLine,
   validateReviewDrafts,
   upsertComment,
   setReviewStatus,
@@ -116,18 +116,39 @@ describe('review history persistence', () => {
     )
     const [first, second, third] = getReviewForPr(prId)!.findings
     upsertComment(first.id, 'Keep this')
-    setMissingFindingLine(first.id, 'head', 17)
+    setFindingLine(first.id, 'head', 17)
     expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
       line: 17,
       comment: { draftText: 'Keep this' }
     })
-    expect(() => setMissingFindingLine(first.id, 'head', 18)).toThrow('changed')
+    expect(() => setFindingLine(first.id, 'head', 18)).toThrow('changed')
     upsertComment(second.id, 'Already posted')
     markCommentPosted(second.id, 123)
-    expect(() => setMissingFindingLine(second.id, 'head', 17)).toThrow('changed')
+    expect(() => setFindingLine(second.id, 'head', 17)).toThrow('changed')
     updatePullRequestHeadCommit(prId, 'new')
-    expect(() => setMissingFindingLine(third.id, 'head', 17)).toThrow('changed')
+    expect(() => setFindingLine(third.id, 'head', 17)).toThrow('changed')
   })
+
+  it.each([null, 12])(
+    'relocates a retained draft from line %s after another model reviews a newer commit',
+    (oldLine) => {
+      createReview(prId, 'first', [{ ...finding('F-001'), line: oldLine }], '', 'old')
+      const { id } = getReviewForPr(prId)!.findings[0]
+      upsertComment(id, 'Keep my draft')
+      updatePullRequestHeadCommit(prId, 'latest')
+      createReview(prId, 'second', [], '', 'latest')
+      expect(getReviewForPr(prId)?.findings[0].anchorCommit).toBe('old')
+      setFindingLine(id, 'latest', 42)
+      expect(findingSourceCommit(id)).toBe('old')
+      const drafts = [{ findingId: id, path: 'src/example.ts', line: 42, body: 'Keep my draft' }]
+      expect(validateReviewDrafts(prId, 'latest', drafts)).toMatchObject([
+        { anchorCommit: 'latest', line: 42, comment: { status: 'draft' } }
+      ])
+      markCommentPosted(id, 77)
+      updatePullRequestHeadCommit(prId, 'next')
+      expect(() => setFindingLine(id, 'next', 50)).toThrow('changed')
+    }
+  )
 
   it('keeps the original finding anchor when signing off or reviewing a newer commit', () => {
     createReview(prId, 'model', [finding('F-001')], '', 'first')

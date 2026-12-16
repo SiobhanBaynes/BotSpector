@@ -121,6 +121,7 @@ export interface PrAdoDetails {
 export interface Finding {
   id: number
   reviewId: number
+  anchorCommit?: string | null
   publicId: string
   bucket: FindingBucket
   title: string

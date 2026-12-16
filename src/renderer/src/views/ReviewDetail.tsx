@@ -187,10 +187,10 @@ export function ReviewDetail({
 
   async function pickLine(line: number | null): Promise<void> {
     const finding = fileRequest?.finding
-    if (!finding) return
+    if (!finding || !pr) return
     setError(null)
     if (line != null) {
-      const result = await window.api.locateFindingLine(finding.id, line)
+      const result = await window.api.locateFindingLine(finding.id, line, pr.headCommit)
       if (!result.ok) {
         setError(result.error)
         return
@@ -452,16 +452,19 @@ export function ReviewDetail({
   const isReviewing = reviewing || pr?.reviewStatus === 'reviewing'
   const drafts =
     github && pr?.status === 'active' && review?.prId === pr.id
-      ? review.findings.flatMap(inlineReviewDraft).map(({ finding, draft }) => ({
-          finding,
-          draft,
-          toggle: () =>
-            setSelectedDrafts((current) =>
-              current.some((d) => d.findingId === finding.id)
-                ? current.filter((d) => d.findingId !== finding.id)
-                : [...current, draft]
-            )
-        }))
+      ? review.findings
+          .filter((f) => f.anchorCommit === pr.headCommit)
+          .flatMap(inlineReviewDraft)
+          .map(({ finding, draft }) => ({
+            finding,
+            draft,
+            toggle: () =>
+              setSelectedDrafts((current) =>
+                current.some((d) => d.findingId === finding.id)
+                  ? current.filter((d) => d.findingId !== finding.id)
+                  : [...current, draft]
+              )
+          }))
       : []
 
   return (
@@ -833,7 +836,7 @@ export function ReviewDetail({
                     }
                     onOpenCodeChanged={updateOpenCodeHandoff}
                     focusNonce={findingFocus?.id === f.id ? findingFocus.nonce : undefined}
-                    currentHeadCommit={pr?.headCommit}
+                    currentHeadCommit={pr?.headCommit ?? ''}
                   />
                 ))}
               </section>

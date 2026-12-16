@@ -916,6 +916,8 @@ export function applyContributions(
 interface FindingRow {
   id: number
   review_id: number
+  source_commit: string | null
+  anchor_commit: string | null
   public_id: string
   bucket: string
   title: string
@@ -976,6 +978,7 @@ function mapFinding(row: FindingRow, comment: Comment | null): Finding {
   return {
     id: row.id,
     reviewId: row.review_id,
+    anchorCommit: row.anchor_commit || row.source_commit || null,
     publicId: row.public_id,
     bucket: row.bucket as FindingBucket,
     title: row.title,
@@ -1138,18 +1141,12 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
   })
 }
 
-export function recordedFindingCommit(findingId: number): string | null {
+export function findingSourceCommit(findingId: number): string {
   const row = getDb().prepare('SELECT source_commit FROM findings WHERE id = ?').get(findingId) as
     { source_commit: string | null } | undefined
-  return row?.source_commit ?? null
-}
-
-export function findingSourceCommit(findingId: number): string {
-  const commit = recordedFindingCommit(findingId)
+  const commit = row?.source_commit
   if (!commit)
-    throw new Error(
-      'This finding has no recorded source commit. Run a fresh review before posting.'
-    )
+    throw new Error('This finding has no recorded source commit. Locate its line before posting.')
   return commit
 }
 
@@ -1163,17 +1160,17 @@ export function getFinding(findingId: number): Finding | null {
   return mapFinding(fr, commentRow ? mapComment(commentRow) : null)
 }
 
-export function setMissingFindingLine(findingId: number, head: string, line: number): void {
+export function setFindingLine(findingId: number, head: string, line: number): void {
   const result = getDb()
     .prepare(
-      `UPDATE findings SET line = ?
-    WHERE id = ? AND source_commit = ? AND (line IS NULL OR line <= 0)
+      `UPDATE findings SET line = @line, anchor_commit = @head
+    WHERE id = @findingId AND (line IS NULL OR line <= 0 OR COALESCE(anchor_commit, source_commit, '') != @head)
     AND status != 'posted'
     AND NOT EXISTS (SELECT 1 FROM comments WHERE finding_id = findings.id AND status = 'posted')
     AND EXISTS (SELECT 1 FROM reviews r JOIN pull_requests p ON p.id = r.pr_id
-      WHERE r.id = findings.review_id AND p.head_commit = findings.source_commit)`
+      WHERE r.id = findings.review_id AND p.head_commit = @head)`
     )
-    .run(line, findingId, head)
+    .run({ line, findingId, head })
   if (!result.changes)
     throw new Error('This finding or PR changed. Refresh before choosing a line.')
 }
@@ -1216,9 +1213,9 @@ export function validateReviewDrafts(
     ) {
       throw new Error('The selected drafts have changed. Refresh and check your selection.')
     }
-    if (findingSourceCommit(findingId) !== head)
+    if (finding.anchorCommit !== head)
       throw new Error(
-        `${path}:${line} was reviewed on an older commit. Re-review before submitting.`
+        `${path}:${line} was reviewed on an older commit. Locate the line on the latest diff before submitting.`
       )
     seen.add(findingId)
     return finding

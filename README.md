@@ -16,7 +16,10 @@ File-wide findings can stay unanchored.
 On an unposted finding with a file but no line, **Locate line** asks Copilot
 to find the line without rerunning the review. Or use **Choose in Files**
 and click an underlined line number. Both save the location locally, keep
-your draft and post nothing. If the PR has changed, run a fresh review first.
+your draft and post nothing. Reviews from different models keep their own
+findings. For an older finding, use **Locate in latest diff** or **Choose in
+Files** to check the current code without rerunning the review. This updates
+the comment location, not the original review or its sign-off.
 
 ## How it works
 
@@ -28,7 +31,7 @@ Copilot selects the review backend, not a GitHub repository connection.
   OAuth **device flow** (no API key), and pick from the latest Claude / GPT models.
 - **GitHub.com** uses Octokit to read open PRs, patches and files
   at the reviewed commit. Use **Files** to browse diffs, explain changes or start
-  a chat about a file. From a finding, **View code** reads the reviewed commit
+  a chat about a file. From a finding, **View code** reads its anchored commit
   and **Show in Files** jumps to the current PR diff. Refresh the PR to reload
   changes. GitHub may omit patches for binary or large files.
   **Comments** shows PR discussion, review summaries and inline threads.
@@ -38,8 +41,8 @@ Copilot selects the review backend, not a GitHub repository connection.
   and creating local findings only require read access.
   With write access, **Post now** immediately sends a saved draft to the finding's
   line (or file if no line is specified). BotSpector checks the reviewed commit
-  and diff first. Re-review if the head changed or the finding predates commit
-  tracking. Findings without a changed file cannot be posted inline. Use
+  and diff first. Refresh and locate the line again if the head changed.
+  Findings without a changed file cannot be posted inline. Use
   **Resolve** or **Reopen** in Comments to change an inline conversation's
   status. Checking a fix with Copilot does not resolve it automatically.
   **Submit GitHub review** lets you comment, approve or request changes.

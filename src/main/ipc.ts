@@ -1985,18 +1985,18 @@ export function registerIpcHandlers(): void {
       _e,
       findingId: number,
       line: number | null,
+      head: string,
       model?: string
     ): Promise<IpcResult<number>> => {
       try {
         const finding = repo.getFinding(findingId)
         if (!finding?.filePath) throw new Error('Select a finding with a file.')
-        if (finding.comment?.status === 'posted' || finding.status === 'posted' || finding.line)
-          throw new Error('Only unposted findings without a line can be located.')
+        if (finding.comment?.status === 'posted' || finding.status === 'posted')
+          throw new Error('Posted comments cannot be moved.')
         const prId = repo.getPrIdForFinding(findingId)
         const pr = prId == null ? null : repo.getPullRequest(prId)
-        const head = repo.findingSourceCommit(findingId)
-        if (!pr || head !== pr.headCommit)
-          throw new Error('Re-review the latest commit before choosing a line.')
+        if (!pr || !head || head !== pr.headCommit)
+          throw new Error('The PR changed. Refresh the PR to load the latest diff.')
         const path = finding.filePath.replace(/^\/+/, '')
         const github = currentGitHub()
         const diff = await (github
@@ -2010,7 +2010,7 @@ export function registerIpcHandlers(): void {
             'No reliable line found. Choose a line in Files or leave the finding unanchored.'
           )
         if (postingFindings.has(findingId)) throw new Error('This finding is being posted.')
-        repo.setMissingFindingLine(findingId, head, anchor)
+        repo.setFindingLine(findingId, head, anchor)
         return ok(anchor)
       } catch (error) {
         return fail(error)
@@ -2029,7 +2029,7 @@ export function registerIpcHandlers(): void {
         const review = repo.getReviewById(finding.reviewId)
         const pr = review ? repo.getPullRequest(review.prId) : null
 
-        const reviewedHead = repo.recordedFindingCommit(findingId) || review?.reviewedCommit
+        const reviewedHead = finding.anchorCommit || review?.reviewedCommit
         const github = currentGitHub()
         if (github && pr) {
           const path = finding.filePath.replace(/^\/+/, '')
@@ -2223,7 +2223,7 @@ export function registerIpcHandlers(): void {
       const threadId = github
         ? await github.postFinding(
             pr.adoPrId,
-            repo.findingSourceCommit(findingId),
+            finding.anchorCommit || repo.findingSourceCommit(findingId),
             body,
             finding.filePath,
             finding.line

@@ -59,7 +59,7 @@ describe('runMigrations', () => {
   it('migrates a fresh database to the latest version', () => {
     runMigrations(database)
 
-    expect(database.pragma('user_version', { simple: true })).toBe(20)
+    expect(database.pragma('user_version', { simple: true })).toBe(21)
   })
 
   it('creates every application table', () => {
@@ -178,7 +178,8 @@ describe('runMigrations', () => {
         'explanation',
         'model',
         'contributors',
-        'source_commit'
+        'source_commit',
+        'anchor_commit'
       ]
     ],
     [
@@ -284,7 +285,7 @@ describe('runMigrations', () => {
     expect(database.prepare('SELECT value FROM settings WHERE key = ?').pluck().get('theme')).toBe(
       'dark'
     )
-    expect(database.pragma('user_version', { simple: true })).toBe(20)
+    expect(database.pragma('user_version', { simple: true })).toBe(21)
   })
 
   it('does not downgrade a database with a newer schema version', () => {
@@ -347,7 +348,7 @@ describe('runMigrations', () => {
 
     runMigrations(database)
 
-    expect(database.pragma('user_version', { simple: true })).toBe(20)
+    expect(database.pragma('user_version', { simple: true })).toBe(21)
     expect(database.prepare('SELECT * FROM opencode_handoffs WHERE id = 10').get()).toMatchObject({
       pr_id: 1,
       finding_id: null,
@@ -421,7 +422,7 @@ describe('runMigrations', () => {
 
     runMigrations(database)
 
-    expect(database.pragma('user_version', { simple: true })).toBe(20)
+    expect(database.pragma('user_version', { simple: true })).toBe(21)
     expect(database.prepare('SELECT * FROM posted_comments').get()).toMatchObject({
       pr_id: 1,
       ado_thread_id: 400,
@@ -505,7 +506,7 @@ describe('runMigrations', () => {
       profile.id
     )
     expect(database.prepare('SELECT pr_id FROM reviews WHERE id = 10').pluck().get()).toBe(1)
-    expect(database.pragma('user_version', { simple: true })).toBe(20)
+    expect(database.pragma('user_version', { simple: true })).toBe(21)
   })
 
   it('copies the legacy identity to every repository profile when upgrading version 14', () => {
@@ -543,7 +544,7 @@ describe('runMigrations', () => {
       { id: 'api', my_identity: 'Siobhan Legacy' },
       { id: 'web', my_identity: 'Siobhan Legacy' }
     ])
-    expect(database.pragma('user_version', { simple: true })).toBe(20)
+    expect(database.pragma('user_version', { simple: true })).toBe(21)
   })
 
   it('backfills cached PRs when the configured repository is an ID instead of its name', () => {
