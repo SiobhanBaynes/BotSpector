@@ -393,6 +393,12 @@ export function FindingCard({
 
   const posted = finding.comment?.status === 'posted' && finding.comment?.adoThreadId !== null
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
+  const providerName = github ? 'GitHub' : 'Azure DevOps'
+  const statusOptions = github
+    ? THREAD_STATUS_OPTIONS.filter(
+        (option) => option.value === 'active' || option.value === 'fixed'
+      )
+    : THREAD_STATUS_OPTIONS
   const threadStatusValue =
     THREAD_STATUS_OPTIONS.find(
       (o) => o.value.toLowerCase() === (finding.comment?.threadStatus ?? 'active').toLowerCase()
@@ -762,7 +768,7 @@ export function FindingCard({
             <div className="comment-draft">
               <strong>
                 {posted
-                  ? 'Comment (posted to Azure DevOps)'
+                  ? `Comment (posted to ${providerName})`
                   : finding.comment.status === 'posted'
                     ? 'Comment (marked posted locally)'
                     : 'Comment (draft)'}
@@ -784,12 +790,12 @@ export function FindingCard({
                     <span className="spacer" />
                     <select
                       className="mini-status-select"
-                      title="Set the Azure DevOps comment status"
+                      title={`Set the ${providerName} comment status`}
                       value={threadStatusValue}
                       onChange={(e) => void setThreadStatus(e.target.value)}
                       disabled={busy !== null}
                     >
-                      {THREAD_STATUS_OPTIONS.map((o) => (
+                      {statusOptions.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
                         </option>
@@ -936,16 +942,26 @@ export function FindingCard({
             <button className="btn" onClick={draft} disabled={busy !== null || posted}>
               {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
             </button>
-            {!github && (
-              <button
-                className="btn primary"
-                onClick={post}
-                disabled={busy !== null || !finding.comment || posted || dirty}
-                title={dirty ? 'Save your edits before posting' : undefined}
-              >
-                {busy === 'post' ? '…' : posted ? 'Posted' : 'Post to Azure DevOps'}
-              </button>
-            )}
+            <button
+              className="btn primary"
+              onClick={post}
+              disabled={
+                busy !== null ||
+                !finding.comment ||
+                posted ||
+                dirty ||
+                (github && !finding.filePath)
+              }
+              title={
+                dirty
+                  ? 'Save your edits before posting'
+                  : github && !finding.filePath
+                    ? 'Inline comments require a changed file'
+                    : undefined
+              }
+            >
+              {busy === 'post' ? '…' : posted ? 'Posted' : `Post to ${providerName}`}
+            </button>
             <span className="spacer" />
             <button
               className={finding.status === 'accepted' ? 'btn subtle active-accept' : 'btn subtle'}

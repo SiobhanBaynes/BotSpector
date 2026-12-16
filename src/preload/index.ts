@@ -12,6 +12,7 @@ import type {
   Finding,
   FindingStatus,
   FindingThreadResolutionResult,
+  GitHubReviewEvent,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -123,6 +124,13 @@ const api = {
     ipcRenderer.invoke(IPC.prGetAdoDetails, prId),
   setVote: (prId: number, vote: number): Promise<IpcResult<PrAdoDetails | null>> =>
     ipcRenderer.invoke(IPC.prSetVote, prId, vote),
+  submitGitHubReview: (
+    prId: number,
+    head: string,
+    event: GitHubReviewEvent,
+    body: string
+  ): Promise<IpcResult<string>> =>
+    ipcRenderer.invoke(IPC.prSubmitGitHubReview, prId, head, event, body),
   setAdoStatus: (
     prId: number,
     status: 'active' | 'abandoned'
@@ -160,6 +168,12 @@ const api = {
     content: string
   ): Promise<IpcResult<PrCommentThread[]>> =>
     ipcRenderer.invoke(IPC.prReplyToComment, prId, threadId, content),
+  setGitHubThreadStatus: (
+    prId: number,
+    threadId: PrThreadId,
+    status: 'fixed' | 'active'
+  ): Promise<IpcResult<null>> =>
+    ipcRenderer.invoke(IPC.prSetGitHubThreadStatus, prId, threadId, status),
   getReviewHistory: (prId: number): Promise<IpcResult<ReviewSummary[]>> =>
     ipcRenderer.invoke(IPC.prGetReviewHistory, prId),
   getChangedFiles: (prId: number): Promise<IpcResult<ChangedFile[]>> =>

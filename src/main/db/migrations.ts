@@ -417,6 +417,10 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
       CREATE UNIQUE INDEX idx_repository_profiles_nickname_active
         ON repository_profiles(nickname) WHERE archived_at IS NULL;
     `)
+  },
+  // A review's sign-off commit can advance without moving the finding's original line.
+  (db) => {
+    db.exec(`ALTER TABLE findings ADD COLUMN source_commit TEXT`)
   }
 ]
 

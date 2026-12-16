@@ -59,6 +59,8 @@ export interface Settings {
   copilotConnected: boolean
 }
 
+export type GitHubReviewEvent = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'
+
 export interface PullRequest {
   id: number
   adoPrId: number

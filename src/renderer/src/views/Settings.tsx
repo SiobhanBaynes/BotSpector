@@ -601,9 +601,10 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
         </div>
         {github ? (
           <p className="muted small">
-            Grant read access to Contents and Pull requests. To reply on GitHub, set Pull requests
-            to Read and write. Load repositories or enter the owner and repository directly.
-            BotSpector checks access on save and encrypts the token separately from Copilot.
+            Grant read access to Contents and Pull requests. To post or review on GitHub, set Pull
+            requests to Read and write. Load repositories or enter the owner and repository
+            directly. BotSpector checks access on save and encrypts the token separately from
+            Copilot.
           </p>
         ) : (
           <p className="muted small">

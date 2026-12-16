@@ -759,14 +759,14 @@ export function createReview(
     }
 
     const insert = db.prepare(
-      `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors)
-       VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]')`
+      `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors, source_commit)
+       VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]', @reviewedCommit)`
     )
     const createdFindingIds: string[] = []
     for (const f of findings) {
       const publicId =
         f.publicId && !used.has(f.publicId) ? (used.add(f.publicId), f.publicId) : nextId()
-      insert.run({ reviewId, ...f, publicId, model })
+      insert.run({ reviewId, ...f, publicId, model, reviewedCommit })
       createdFindingIds.push(publicId)
     }
 
@@ -839,11 +839,13 @@ export function addManualFinding(prId: number, model: string, finding: NewFindin
     const insertedId = Number(
       db
         .prepare(
-          `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors)
-           VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]')`
+          `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors, source_commit)
+           VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]',
+             (SELECT head_commit FROM pull_requests WHERE id = @prId))`
         )
         .run({
           reviewId: review.id,
+          prId,
           publicId,
           model,
           bucket: finding.bucket,
@@ -1133,6 +1135,16 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
       contributedFindings: parseStringArray(run.contributed_findings)
     }
   })
+}
+
+export function findingSourceCommit(findingId: number): string {
+  const row = getDb().prepare('SELECT source_commit FROM findings WHERE id = ?').get(findingId) as
+    { source_commit: string | null } | undefined
+  if (!row?.source_commit)
+    throw new Error(
+      'This finding has no recorded source commit. Run a fresh review before posting.'
+    )
+  return row.source_commit
 }
 
 export function getFinding(findingId: number): Finding | null {

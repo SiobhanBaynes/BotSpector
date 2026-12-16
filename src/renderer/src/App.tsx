@@ -132,6 +132,7 @@ export function App(): JSX.Element {
         {tab === 'prs' && configured && selectedPrId !== null && (
           <ReviewDetail
             github={github}
+            myIdentity={settings.myIdentity}
             prId={selectedPrId}
             defaultModel={settings?.model ?? ''}
             localCheckoutConfigured={

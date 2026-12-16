@@ -206,9 +206,35 @@ test('launches the BotSpector desktop shell', async () => {
     expect(JSON.stringify(invalidCopies.settings)).not.toContain('web-credential-for-smoke-test')
 
     await app.evaluate(() => {
-      globalThis.fetch = async (input) => {
+      globalThis.fetch = async (input, init) => {
         const url = new URL(String(input))
         if (url.origin !== 'https://api.github.com') throw new Error('Unexpected API host')
+        if (url.pathname === '/graphql') {
+          if (JSON.parse(String(init?.body)).query.startsWith('mutation')) {
+            return Response.json({ data: { update: { thread: { isResolved: true } } } })
+          }
+          return Response.json({
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: [
+                      {
+                        id: 'thread',
+                        isResolved: false,
+                        isOutdated: false,
+                        comments: { nodes: [{ id: 'comment' }] }
+                      }
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null }
+                  }
+                }
+              }
+            }
+          })
+        }
+        if (url.pathname === '/repos/org/site/pulls/comments/8')
+          return Response.json({ node_id: 'comment' })
         if (url.pathname === '/user') return Response.json({ login: 'reviewer' })
         if (url.pathname === '/user/repos' && url.searchParams.get('affiliation') === 'owner')
           return Response.json([{ full_name: 'reviewer/personal' }])
@@ -230,6 +256,7 @@ test('launches the BotSpector desktop shell', async () => {
           return Response.json([
             {
               id: 8,
+              node_id: 'comment',
               body: 'Why?',
               path: 'example.ts',
               line: 1,
@@ -302,8 +329,25 @@ test('launches the BotSpector desktop shell', async () => {
     }, queue.data[0].id)
     expect(replies).toMatchObject({
       ok: true,
-      data: [{ id: 'inline:8', comments: [{ content: 'Why?' }, { content: 'Because' }] }]
+      data: [
+        {
+          id: 'inline:8',
+          status: 'active',
+          comments: [{ content: 'Why?' }, { content: 'Because' }]
+        }
+      ]
     })
+    expect(
+      await window.evaluate(
+        (id) =>
+          (globalThis as typeof globalThis & { api: PreloadApi }).api.setGitHubThreadStatus(
+            id,
+            'inline:8',
+            'fixed'
+          ),
+        queue.data[0].id
+      )
+    ).toEqual({ ok: true, data: null })
     const files = await window.evaluate(
       (id) => (globalThis as typeof globalThis & { api: PreloadApi }).api.getChangedFiles(id),
       queue.data[0].id

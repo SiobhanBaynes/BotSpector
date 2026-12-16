@@ -3,6 +3,7 @@ import type {
   CopilotModel,
   Finding,
   FindingStatus,
+  GitHubReviewEvent,
   OpenCodeHandoff,
   PostedComment,
   PrAdoDetails,
@@ -23,6 +24,7 @@ import { CommentsTab } from './CommentsTab'
 
 interface Props {
   github: boolean
+  myIdentity: string
   prId: number
   defaultModel: string
   localCheckoutConfigured: boolean
@@ -40,6 +42,7 @@ type Tab = 'review' | 'files' | 'comments' | 'chat'
 
 export function ReviewDetail({
   github,
+  myIdentity,
   prId,
   defaultModel,
   localCheckoutConfigured,
@@ -526,6 +529,14 @@ export function ReviewDetail({
             </a>
           </div>
 
+          {github && pr.status === 'active' && (
+            <GitHubReviewForm
+              key={pr.headCommit}
+              pr={pr}
+              own={pr.author.toLowerCase() === myIdentity.toLowerCase()}
+              onSubmitted={load}
+            />
+          )}
           {adoDetails && (
             <div className="ado-panel">
               <div className="ado-panel-row">
@@ -663,7 +674,7 @@ export function ReviewDetail({
           prId={prId}
           model={defaultModel}
           onOpenInFiles={openInFiles}
-          onFindingCreated={load}
+          onReviewChanged={load}
         />
       )}
 
@@ -1170,6 +1181,113 @@ function threadStateClass(status: string | null): string {
   }
 }
 
+function GitHubReviewForm({
+  pr,
+  own,
+  onSubmitted
+}: {
+  pr: PullRequest
+  own: boolean
+  onSubmitted: () => void
+}): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [event, setEvent] = useState<GitHubReviewEvent>('COMMENT')
+  const [body, setBody] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [url, setUrl] = useState('')
+  const actions: Record<GitHubReviewEvent, string> = {
+    COMMENT: 'Comment',
+    APPROVE: 'Approve',
+    REQUEST_CHANGES: 'Request changes'
+  }
+  const commentOnly = own || pr.isDraft
+  async function submit(): Promise<void> {
+    if (
+      !window.confirm(
+        `${actions[event]} on ${pr.url} at ${pr.headCommit.slice(0, 8)}?\n\n${body.trim()}`
+      )
+    )
+      return
+    setBusy(true)
+    setError('')
+    const result = await window.api.submitGitHubReview(pr.id, pr.headCommit, event, body)
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setUrl(result.data)
+    setOpen(false)
+    setBody('')
+    setEvent('COMMENT')
+    onSubmitted()
+  }
+  return (
+    <div className="ado-panel">
+      <div className="ado-panel-row">
+        <button className="btn" disabled={busy} onClick={() => setOpen(!open)}>
+          {open ? 'Cancel' : 'Submit GitHub review…'}
+        </button>
+        {url && (
+          <a href={url} target="_blank" rel="noreferrer">
+            View submitted review
+          </a>
+        )}
+      </div>
+      {open && (
+        <>
+          <div className="ado-panel-row">
+            <select
+              aria-label="GitHub review action"
+              className="status-select"
+              disabled={busy}
+              value={event}
+              onChange={(e) => setEvent(e.target.value as GitHubReviewEvent)}
+            >
+              <option value="COMMENT">Comment</option>
+              <option value="APPROVE" disabled={commentOnly}>
+                Approve
+              </option>
+              <option value="REQUEST_CHANGES" disabled={commentOnly}>
+                Request changes
+              </option>
+            </select>
+            <span className="muted small">
+              {commentOnly
+                ? 'Only comments are available on your own PRs and drafts.'
+                : 'Only the summary below will be submitted. Finding drafts stay local.'}
+            </span>
+          </div>
+          <textarea
+            className="comment-editor"
+            aria-label="GitHub review summary"
+            rows={3}
+            value={body}
+            disabled={busy}
+            placeholder={event === 'APPROVE' ? 'Optional review summary' : 'Review summary'}
+            onChange={(e) => setBody(e.target.value)}
+          />
+          {error && <div className="banner err">{error}</div>}
+          <div className="ado-panel-row">
+            <button
+              className="btn primary"
+              disabled={
+                busy ||
+                (event !== 'APPROVE' && !body.trim()) ||
+                (commentOnly && event !== 'COMMENT')
+              }
+              onClick={() => void submit()}
+            >
+              {busy ? 'Submitting…' : `${actions[event]} on GitHub`}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 function PriorComments({ comments }: { comments: PostedComment[] }): JSX.Element {
   return (
     <section className="prior-comments">
@@ -1178,7 +1296,7 @@ function PriorComments({ comments }: { comments: PostedComment[] }): JSX.Element
       </h2>
       <p className="muted small">
         These were posted in an earlier review. Their status and discussion below are kept in sync
-        with Azure DevOps.
+        with the pull request.
       </p>
       {comments.map((c) => (
         <div key={c.id} className="prior-comment">

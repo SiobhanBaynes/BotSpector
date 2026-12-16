@@ -22,6 +22,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 const root = {
   id: 7,
+  node_id: 'root-node',
   user: { login: 'sam' },
   body: 'Check this line',
   path: 'a.ts',
@@ -29,14 +30,48 @@ const root = {
   created_at: '2026-01-02T00:00:00Z'
 }
 
-function discussionApi() {
+function discussionApi(resolved = false) {
   const request = mockApi()
   request.mockImplementation(async (input, init) => {
     const url = new URL(String(input))
+    if (url.pathname === '/graphql') {
+      const { query, variables } = JSON.parse(String(init?.body))
+      if (query.startsWith('mutation')) {
+        return Response.json({
+          data: {
+            update: { thread: { isResolved: query.includes('update: resolveReviewThread') } }
+          }
+        })
+      }
+      const first = !variables.cursor
+      return Response.json({
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: first
+                  ? []
+                  : [
+                      {
+                        id: 'thread-node',
+                        isResolved: resolved,
+                        isOutdated: false,
+                        comments: { nodes: [{ id: root.node_id }] }
+                      }
+                    ],
+                pageInfo: { hasNextPage: first, endCursor: first ? 'next' : null }
+              }
+            }
+          }
+        }
+      })
+    }
     if (init?.method === 'POST') {
       return Response.json({ ...root, id: 9, body: 'Done' })
     }
     switch (url.pathname) {
+      case '/repos/org/one/pulls/comments/7':
+        return Response.json(root)
       case '/repos/org/one/issues/12/comments':
         return Response.json([{ ...root, body: 'General' }])
       case '/repos/org/one/pulls/12/reviews':
@@ -60,6 +95,43 @@ function discussionApi() {
 }
 
 describe('GitHub repository access', () => {
+  it.each(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const)(
+    'submits a %s review against the confirmed commit only',
+    async (event) => {
+      const request = mockApi()
+      request.mockResolvedValueOnce(Response.json({ ...pr, draft: false }))
+      if (event !== 'COMMENT') request.mockResolvedValueOnce(Response.json({ login: 'other' }))
+      request.mockResolvedValueOnce(
+        Response.json({ html_url: 'https://github.com/org/one/pull/12#review' })
+      )
+      const github = githubRepository('test', 'org', 'one')
+      await expect(github.submitReview(12, 'abc', event, ' Review summary ')).resolves.toContain(
+        '#review'
+      )
+      const writes = request.mock.calls.filter(([, init]) => init?.method === 'POST')
+      expect(writes).toHaveLength(1)
+      expect(writes[0][0]).toBe('https://api.github.com/repos/org/one/pulls/12/reviews')
+      expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+        commit_id: 'abc',
+        event,
+        body: 'Review summary'
+      })
+    }
+  )
+
+  it('refuses self-approval, missing explanations and stale review submissions before posting', async () => {
+    const request = mockApi()
+    request
+      .mockResolvedValueOnce(Response.json({ ...pr, draft: false }))
+      .mockResolvedValueOnce(Response.json({ login: 'Reviewer' }))
+      .mockResolvedValueOnce(Response.json(pr))
+    const github = githubRepository('test', 'org', 'one')
+    await expect(github.submitReview(12, 'abc', 'APPROVE', '')).rejects.toThrow('your own')
+    await expect(github.submitReview(12, 'abc', 'REQUEST_CHANGES', ' ')).rejects.toThrow('message')
+    await expect(github.submitReview(12, 'old', 'APPROVE', '')).rejects.toThrow('changed')
+    expect(request.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  })
+
   it('groups paginated replies under their root without merging different kinds of comments', async () => {
     const request = discussionApi()
     const threads = await githubRepository('test', 'org', 'one').comments(12)
@@ -68,12 +140,18 @@ describe('GitHub repository access', () => {
       { id: 'general:7', filePath: null, comments: [{ content: 'General' }] },
       {
         id: 'inline:7',
+        status: 'active',
         filePath: 'a.ts',
         line: 8,
         comments: [{ author: 'sam', content: 'Check this line' }, { content: 'Following up' }]
       }
     ])
-    expect(request.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+    expect(
+      request.mock.calls.every(
+        ([, init]) =>
+          init?.method === 'GET' || JSON.parse(String(init?.body)).query.startsWith('query')
+      )
+    ).toBe(true)
   })
 
   it.each([
@@ -83,7 +161,11 @@ describe('GitHub repository access', () => {
   ] as const)('posts once to the appropriate endpoint for %s', async (id, endpoint) => {
     const request = discussionApi()
     const threads = await githubRepository('test', 'org', 'one').reply(12, id, 'Done')
-    expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([
+    expect(
+      request.mock.calls.filter(
+        ([url, init]) => init?.method === 'POST' && !String(url).endsWith('/graphql')
+      )
+    ).toEqual([
       [
         `https://api.github.com/repos/org/one/${endpoint}`,
         expect.objectContaining({ body: '{"body":"Done"}' })
@@ -98,7 +180,93 @@ describe('GitHub repository access', () => {
     await expect(
       githubRepository('test', 'org', 'one').reply(12, 'inline:99', 'Done')
     ).rejects.toThrow('not found')
-    expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    expect(
+      request.mock.calls.some(
+        ([url, init]) => init?.method === 'POST' && !String(url).endsWith('/graphql')
+      )
+    ).toBe(false)
+  })
+
+  it.each([
+    ['fixed', false, 'resolveReviewThread'],
+    ['active', true, 'unresolveReviewThread']
+  ] as const)(
+    'sets %s using the matching GraphQL thread, not the REST comment ID',
+    async (status, resolved, action) => {
+      const request = discussionApi(resolved)
+      await githubRepository('test', 'org', 'one').setThreadStatus(12, 7, status)
+      expect(JSON.parse(String(request.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+        query: expect.stringContaining(`update: ${action}(`),
+        variables: { id: 'thread-node' }
+      })
+    }
+  )
+
+  it('syncs resolved threads and replies under the stored numeric root ID', async () => {
+    discussionApi(true)
+    const threads = await githubRepository('test', 'org', 'one').threadStates(12)
+    expect(threads).toMatchObject([
+      { id: 7, status: 'fixed', commentCount: 2, replies: [{ text: 'Following up' }] }
+    ])
+  })
+
+  it.each([
+    ['added', 1, { line: 1, side: 'RIGHT' }],
+    ['removed', 1, { line: 1, side: 'LEFT' }],
+    ['added', null, { subject_type: 'file' }]
+  ] as const)('posts a %s finding at %s on the reviewed commit', async (status, line, anchor) => {
+    const request = mockApi()
+    const change =
+      status === 'added'
+        ? { additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+new' }
+        : { additions: 0, deletions: 1, patch: '@@ -1 +0,0 @@\n-old' }
+    request
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(Response.json([{ filename: 'a.ts', status, ...change }]))
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(Response.json(root))
+    expect(
+      await githubRepository('test', 'org', 'one').postFinding(
+        12,
+        'abc',
+        'Check this',
+        '/a.ts',
+        line
+      )
+    ).toBe(7)
+    const [url, init] = request.mock.calls[3]
+    expect(url).toBe('https://api.github.com/repos/org/one/pulls/12/comments')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      path: 'a.ts',
+      body: 'Check this',
+      commit_id: 'abc',
+      ...anchor
+    })
+  })
+
+  it.each([
+    ['stale', 1],
+    ['abc', 99]
+  ] as const)('does not post when commit %s or line %s is stale', async (head, line) => {
+    const request = mockApi()
+    request
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            filename: 'a.ts',
+            status: 'added',
+            additions: 1,
+            deletions: 0,
+            patch: '@@ -0,0 +1 @@\n+new'
+          }
+        ])
+      )
+      .mockResolvedValueOnce(Response.json(pr))
+    await expect(
+      githubRepository('test', 'org', 'one').postFinding(12, head, 'Check this', 'a.ts', line)
+    ).rejects.toThrow(/changed|not in/)
+    expect(request.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
   })
 
   it('follows repository pagination and returns only repository names', async () => {

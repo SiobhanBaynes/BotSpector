@@ -15,6 +15,7 @@ import type {
   Finding,
   FindingStatus,
   FindingThreadResolutionResult,
+  GitHubReviewEvent,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -230,7 +231,7 @@ async function ensureSelfReviewer(prId: number): Promise<void> {
   }
 }
 
-// Refresh the Azure DevOps thread status/replies for a PR's posted comments.
+// GitHub stores the numeric root comment ID in the existing thread ID column.
 async function syncCommentThreads(prId: number): Promise<void> {
   const pr = repo.getPullRequest(prId)
   if (!pr) return
@@ -239,7 +240,8 @@ async function syncCommentThreads(prId: number): Promise<void> {
   const live = repo.getPostedCommentsForPr(prId)
   const durable = repo.listPostedComments(prId)
   if (live.length === 0 && durable.length === 0) return
-  const threads = await fetchPullRequestThreads(pr.adoPrId)
+  const threads = await (currentGitHub()?.threadStates(pr.adoPrId) ??
+    fetchPullRequestThreads(pr.adoPrId))
   const byId = new Map(threads.map((t) => [t.id, t]))
   for (const c of live) {
     const t = byId.get(c.adoThreadId)
@@ -684,11 +686,11 @@ export function registerIpcHandlers(): void {
         // A profile can be switched while this network request is in flight.
         // The fetched rows stay safely partitioned, but skip optional enrichment
         // once another profile owns the visible queue.
-        if (github || repo.getSetting('activeRepositoryProfileId') !== activeProfile.id) {
+        if (repo.getSetting('activeRepositoryProfileId') !== activeProfile.id) {
           return ok(repo.listPullRequests(activeProfile.id))
         }
         // Keep posted-comment reply counts fresh for the list badges. Run the
-        // per-PR Azure DevOps calls with bounded concurrency so a large queue
+        // per-PR calls with bounded concurrency so a large queue
         // refreshes in seconds rather than minutes (sequential was far too slow).
         await mapWithConcurrency(
           repo.getPrIdsWithPostedComments(activeProfile.id),
@@ -703,6 +705,7 @@ export function registerIpcHandlers(): void {
             }
           }
         )
+        if (github) return ok(repo.listPullRequests(activeProfile.id))
         // Refresh the authoritative head commit for already-reviewed PRs so the
         // list can flag those that changed since review. The list tool's commit
         // field is unreliable, so use the same per-PR source the reviewer uses.
@@ -873,6 +876,31 @@ export function registerIpcHandlers(): void {
         return ok(details)
       } catch (e) {
         return fail(e)
+      }
+    }
+  )
+
+  handlePullRequest(
+    IPC.prSubmitGitHubReview,
+    async (
+      _e,
+      prId: number,
+      head: string,
+      event: GitHubReviewEvent,
+      body: string
+    ): Promise<IpcResult<string>> => {
+      try {
+        const pr = repo.getPullRequest(prId)
+        const github = currentGitHub()
+        if (!pr || !github) throw new Error('Select a GitHub pull request.')
+        if (pr.headCommit !== head) throw new Error('Refresh the PR before submitting your review.')
+        const url = await github.submitReview(pr.adoPrId, head, event, body)
+        if (event === 'APPROVE' && repo.getPullRequest(prId)?.headCommit === head) {
+          repo.setReviewStatus(prId, 'reviewed')
+        }
+        return ok(url)
+      } catch (error) {
+        return fail(error)
       }
     }
   )
@@ -1090,6 +1118,23 @@ export function registerIpcHandlers(): void {
         return ok(buildDiffSnippet(filePath, before, after, line))
       } catch (e) {
         return fail(e)
+      }
+    }
+  )
+
+  handlePullRequest(
+    IPC.prSetGitHubThreadStatus,
+    async (_e, prId: number, threadId: PrThreadId, status: string): Promise<IpcResult<null>> => {
+      try {
+        const github = currentGitHub()
+        const pr = repo.getPullRequest(prId)
+        if (!github || !pr || typeof threadId !== 'string' || !/^inline:\d+$/.test(threadId)) {
+          throw new Error('Select a GitHub inline conversation.')
+        }
+        await github.setThreadStatus(pr.adoPrId, Number(threadId.slice('inline:'.length)), status)
+        return ok(null)
+      } catch (error) {
+        return fail(error)
       }
     }
   )
@@ -1427,7 +1472,13 @@ export function registerIpcHandlers(): void {
         // (for example, at a caller rather than the commented helper) are visible.
         let diffEvidence = ''
         let checkedCommit = pr?.headCommit || review?.reviewedCommit || ''
-        if (pr) {
+        const github = currentGitHub()
+        if (pr && github) {
+          const snapshot = await github.resolutionPatches(pr.adoPrId)
+          checkedCommit = snapshot.head
+          repo.updatePullRequestHeadCommit(pr.id, checkedCommit)
+          diffEvidence = buildResolutionEvidence(snapshot.files, finding.filePath)
+        } else if (pr) {
           const range = await fetchPullRequestDiffRange(pr.adoPrId).catch(() => null)
           const headCommit = range?.head || pr.headCommit || undefined
           checkedCommit = headCommit || checkedCommit
@@ -1973,9 +2024,14 @@ export function registerIpcHandlers(): void {
         const review = repo.getReviewById(finding.reviewId)
         const pr = review ? repo.getPullRequest(review.prId) : null
         if (!pr) throw new Error('Could not find the pull request for this finding')
-        await setPullRequestThreadStatus(pr.adoPrId, finding.comment.adoThreadId, status)
+        const github = currentGitHub()
+        if (github) {
+          await github.setThreadStatus(pr.adoPrId, finding.comment.adoThreadId, status)
+        } else {
+          await setPullRequestThreadStatus(pr.adoPrId, finding.comment.adoThreadId, status)
+        }
         logger.info(
-          `set comment thread ${finding.comment.adoThreadId} to '${status}' on ADO PR #${pr.adoPrId}`
+          `set comment thread ${finding.comment.adoThreadId} to '${status}' on PR #${pr.adoPrId}`
         )
         // Refresh local thread status/replies to reflect the change.
         await syncCommentThreads(pr.id)
@@ -2035,13 +2091,15 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  const postingFindings = new Set<number>()
   handleFinding(IPC.findingPostComment, async (_e, findingId: number): Promise<IpcResult<null>> => {
+    if (postingFindings.has(findingId)) return fail('This comment is already being posted.')
+    postingFindings.add(findingId)
     try {
-      if (repo.getCurrentRepositoryProfile()?.provider === 'github')
-        throw new Error('Posting findings to GitHub is not supported yet.')
       const finding = repo.getFinding(findingId)
       if (!finding) throw new Error('Finding not found')
       if (!finding.comment) throw new Error('Draft a comment before posting')
+      if (finding.comment.status === 'posted') throw new Error('This comment was already posted.')
 
       // Find the PR this finding belongs to.
       const review = repo.getReviewById(finding.reviewId)
@@ -2049,18 +2107,22 @@ export function registerIpcHandlers(): void {
       if (!pr) throw new Error('Could not find the pull request for this finding')
 
       // Post only the comment text; the finding id/severity are tracked
-      // internally via the Azure DevOps thread id and never exposed in ADO.
+      // internally via the thread ID and never included in the remote comment.
       const body = finding.comment.draftText.trim()
       if (containsInternalFindingNumber(body, finding.publicId)) {
         throw new Error('Remove internal finding numbers from the comment before posting')
       }
-      logger.info(`posting comment for ${finding.publicId} to ADO PR #${pr.adoPrId}`)
-      const threadId = await postPullRequestComment(
-        pr.adoPrId,
-        body,
-        finding.filePath,
-        finding.line
-      )
+      const github = currentGitHub()
+      logger.info(`posting comment for ${finding.publicId} to PR #${pr.adoPrId}`)
+      const threadId = github
+        ? await github.postFinding(
+            pr.adoPrId,
+            repo.findingSourceCommit(findingId),
+            body,
+            finding.filePath,
+            finding.line
+          )
+        : await postPullRequestComment(pr.adoPrId, body, finding.filePath, finding.line)
       repo.markCommentPosted(findingId, threadId)
       repo.setFindingStatus(findingId, 'posted')
       // Posting responds to a finding, which may complete the PR's review.
@@ -2086,6 +2148,8 @@ export function registerIpcHandlers(): void {
         error: (e as Error).message
       })
       return fail(e)
+    } finally {
+      postingFindings.delete(findingId)
     }
   })
 

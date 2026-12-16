@@ -4,7 +4,7 @@ Your slightly nosy PR sidekick. A desktop app (Electron + React + TypeScript) th
 snoops through pull requests from GitHub and Azure DevOps repositories and reviews each one
 with a GitHub Copilot–powered agent. Findings are grouped into
 **Blocking / High / Medium / Low / Nit**, each with its own ID and status, and can
-be expanded, explained, drafted into a comment, and posted back to Azure DevOps.
+be expanded, explained, drafted into a comment, and posted back to the PR.
 
 ## How it works
 
@@ -23,8 +23,17 @@ Copilot selects the review backend, not a GitHub repository connection.
   **Reply** posts to an inline thread; **Post PR comment** adds a new top-level
   comment, since GitHub does not thread general comments. Both require
   **Pull requests: Read and write**. Reading discussions, explaining comments
-  and creating local findings only require read access. Posting findings,
-  resolving threads, votes and OpenCode handoffs are not yet available for GitHub.
+  and creating local findings only require read access.
+  With write access, **Post to GitHub** sends a saved draft to the finding's
+  line (or file if no line is specified). BotSpector checks the reviewed commit
+  and diff first. Re-review if the head changed or the finding predates commit
+  tracking. Findings without a changed file cannot be posted inline. Use
+  **Resolve** or **Reopen** in Comments to change an inline conversation's
+  status. Checking a fix with Copilot does not resolve it automatically.
+  **Submit GitHub review** lets you comment, approve or request changes. Check
+  the summary and commit before confirming. Only comments are available for
+  your own PRs and drafts. Unposted finding drafts are not included in the
+  summary. OpenCode handoffs are not yet available for GitHub.
 - **Azure DevOps** is accessed through the official Microsoft
   [`@azure-devops/mcp`](https://github.com/microsoft/azure-devops-mcp) MCP server,
   spawned by the app and authenticated with a **Personal Access Token (PAT)**.

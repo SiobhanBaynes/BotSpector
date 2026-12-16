@@ -15,6 +15,11 @@ vi.mock('../../../src/main/db/db', () => ({
 import {
   applyContributions,
   createReview,
+  findingSourceCommit,
+  markCommentPosted,
+  upsertComment,
+  setReviewStatus,
+  updatePullRequestHeadCommit,
   getReviewForPr,
   listReviewSummaries,
   type NewFinding
@@ -74,6 +79,18 @@ describe('review history persistence', () => {
   afterEach(() => {
     database.close()
     state.database = null
+  })
+
+  it('keeps the original finding anchor when signing off or reviewing a newer commit', () => {
+    createReview(prId, 'model', [finding('F-001')], '', 'first')
+    const id = getReviewForPr(prId)!.findings[0].id
+    updatePullRequestHeadCommit(prId, 'second')
+    setReviewStatus(prId, 'reviewed')
+    expect(findingSourceCommit(id)).toBe('first')
+    upsertComment(id, 'Please check this change')
+    markCommentPosted(id, 77)
+    createReview(prId, 'model', [], '', 'second')
+    expect(findingSourceCommit(id)).toBe('first')
   })
 
   it('stores the exact settings and findings for a completed pass', () => {

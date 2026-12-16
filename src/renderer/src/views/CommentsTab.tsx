@@ -8,8 +8,7 @@ interface Props {
   model: string
   /** Open (and scroll to) a file/line in the Files tab. */
   onOpenInFiles?: (path: string, line: number | null) => void
-  /** Reload the review after creating a finding from a comment. */
-  onFindingCreated?: () => void
+  onReviewChanged?: () => void
 }
 
 // Map Azure DevOps thread status values to a friendly label.
@@ -53,7 +52,7 @@ export function CommentsTab({
   prId,
   model,
   onOpenInFiles,
-  onFindingCreated
+  onReviewChanged
 }: Props): JSX.Element {
   const [threads, setThreads] = useState<PrCommentThread[]>([])
   const [loading, setLoading] = useState(false)
@@ -65,7 +64,7 @@ export function CommentsTab({
   const [replyText, setReplyText] = useState<Record<string, string>>({})
   const [createdFindingId, setCreatedFindingId] = useState<Record<string, string>>({})
   const [revision, setRevision] = useState(0)
-  const posting = Object.values(busy).includes('reply')
+  const posting = Object.values(busy).some((action) => action === 'reply' || action === 'status')
 
   useEffect(() => {
     let cancelled = false
@@ -135,7 +134,22 @@ export function CommentsTab({
       setThreads(res.data)
       setExplanations((x) => ({ ...x, [thread.id]: '' }))
       setReplyText((r) => ({ ...r, [thread.id]: '' }))
+      if (github) onReviewChanged?.()
     } else setError(res.error)
+  }
+
+  async function toggleResolved(thread: PrCommentThread): Promise<void> {
+    const status = thread.status === 'fixed' ? 'active' : 'fixed'
+    setThreadBusy(thread.id, 'status')
+    setError(null)
+    const result = await window.api.setGitHubThreadStatus(prId, thread.id, status)
+    setThreadBusy(thread.id, null)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setThreads((items) => items.map((item) => (item.id === thread.id ? { ...item, status } : item)))
+    onReviewChanged?.()
   }
 
   async function createFinding(thread: PrCommentThread): Promise<void> {
@@ -145,7 +159,7 @@ export function CommentsTab({
     setThreadBusy(thread.id, null)
     if (res.ok) {
       setCreatedFindingId((m) => ({ ...m, [thread.id]: res.data.publicId }))
-      onFindingCreated?.()
+      onReviewChanged?.()
     } else setError(res.error)
   }
 
@@ -186,7 +200,7 @@ export function CommentsTab({
         return (
           <div key={t.id} className="ado-thread">
             <div className="ado-thread-head">
-              {!github && (
+              {(!github || t.status) && (
                 <span className={`thread-pill ${statusClass(t.status)}`}>
                   {statusLabel(t.status)}
                 </span>
@@ -200,6 +214,18 @@ export function CommentsTab({
                 </span>
               ) : (
                 <span className="muted small">{review ? 'Review summary' : 'General comment'}</span>
+              )}
+              {github && t.filePath && t.status && (
+                <>
+                  <span className="spacer" />
+                  <button
+                    className="btn small-btn"
+                    disabled={loading || posting || tBusy !== null}
+                    onClick={() => void toggleResolved(t)}
+                  >
+                    {tBusy === 'status' ? 'Updating…' : t.status === 'fixed' ? 'Reopen' : 'Resolve'}
+                  </button>
+                </>
               )}
             </div>
 
