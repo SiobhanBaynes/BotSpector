@@ -738,7 +738,9 @@ export function FindingCard({
           )}
           {showCode && code && !code.isDiff && (
             <div className="muted small">
-              This file is unchanged in the PR — showing current content.
+              {github
+                ? 'Showing file content at the reviewed commit.'
+                : 'This file is unchanged in the PR — showing current content.'}
             </div>
           )}
           {showCode && code && code.targetLine === null && (
@@ -904,7 +906,7 @@ export function FindingCard({
             <button className="btn" onClick={explain} disabled={busy !== null}>
               {busy === 'explain' ? '…' : 'Explain this finding'}
             </button>
-            {!github && finding.filePath && (
+            {finding.filePath && (
               <button className="btn" onClick={viewCode} disabled={busy !== null}>
                 {busy === 'code' ? '…' : showCode ? 'Hide code' : 'View code'}
               </button>

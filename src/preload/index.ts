@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
-  AdoCommentThread,
+  PrCommentThread,
+  PrThreadId,
   ChangedFile,
   ChatMessage,
   CodeSnippet,
@@ -137,9 +138,9 @@ const api = {
     ipcRenderer.invoke(IPC.prExplainFileChange, prId, path, model),
   refreshComments: (prId: number): Promise<IpcResult<Review | null>> =>
     ipcRenderer.invoke(IPC.prRefreshComments, prId),
-  getAdoComments: (prId: number): Promise<IpcResult<AdoCommentThread[]>> =>
+  getPrComments: (prId: number): Promise<IpcResult<PrCommentThread[]>> =>
     ipcRenderer.invoke(IPC.prGetAdoComments, prId),
-  explainAdoComment: (
+  explainPrComment: (
     prId: number,
     filePath: string | null,
     line: number | null,
@@ -153,11 +154,11 @@ const api = {
     line: number | null
   ): Promise<IpcResult<CodeSnippet | null>> =>
     ipcRenderer.invoke(IPC.prGetCodeSnippet, prId, filePath, line),
-  replyToAdoComment: (
+  replyToPrComment: (
     prId: number,
-    threadId: number,
+    threadId: PrThreadId,
     content: string
-  ): Promise<IpcResult<AdoCommentThread[]>> =>
+  ): Promise<IpcResult<PrCommentThread[]>> =>
     ipcRenderer.invoke(IPC.prReplyToComment, prId, threadId, content),
   getReviewHistory: (prId: number): Promise<IpcResult<ReviewSummary[]>> =>
     ipcRenderer.invoke(IPC.prGetReviewHistory, prId),
@@ -239,9 +240,9 @@ const api = {
     model?: string
   ): Promise<IpcResult<Finding>> =>
     ipcRenderer.invoke(IPC.findingCreateFromChat, prId, assistantMessage, model),
-  createFindingFromAdoComment: (
+  createFindingFromPrComment: (
     prId: number,
-    threadId: number,
+    threadId: PrThreadId,
     model?: string
   ): Promise<IpcResult<Finding>> =>
     ipcRenderer.invoke(IPC.findingCreateFromAdoComment, prId, threadId, model),

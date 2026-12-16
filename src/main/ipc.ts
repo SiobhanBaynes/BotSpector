@@ -4,7 +4,8 @@ import { diffLines } from 'diff'
 import { join } from 'path'
 import { IPC } from '../shared/ipc'
 import type {
-  AdoCommentThread,
+  PrCommentThread,
+  PrThreadId,
   ChangedFile,
   ChatMessage,
   CodeSnippet,
@@ -72,7 +73,7 @@ import {
   draftComment,
   explainFinding,
   explainFileChange,
-  explainAdoComment,
+  explainPrComment,
   explainPullRequest,
   extractFindingFromChat,
   refineComment,
@@ -263,8 +264,27 @@ function currentGitHub() {
   return githubRepository(token, profile.adoOrg, profile.adoRepo)
 }
 
+function pullRequestComments(number: number) {
+  return currentGitHub()?.comments(number) ?? fetchPullRequestComments(number)
+}
+
 function reviewProvider(head?: string) {
   return currentGitHub()?.review(head) ?? azureDevOps
+}
+
+async function pullRequestFileDiff(pr: PullRequest, path: string): Promise<FileDiff> {
+  const github = currentGitHub()
+  if (github) return github.fileDiff(pr.adoPrId, pr.headCommit, path)
+  const range = await fetchPullRequestDiffRange(pr.adoPrId)
+  const head = range.head || pr.headCommit || undefined
+  const base = range.base || undefined
+  const after =
+    (await fetchFileContent(path, { commit: head, branch: pr.sourceBranch }).catch(() => null)) ??
+    ''
+  const before = base
+    ? ((await fetchFileContent(path, { commit: base }).catch(() => null)) ?? '')
+    : ''
+  return buildFileDiff(path, before, after)
 }
 
 function readSettings(): Settings {
@@ -969,22 +989,8 @@ export function registerIpcHandlers(): void {
         if (!pr) throw new Error('Pull request not found')
         const model = resolveModel(modelArg)
 
-        // Use the same commit range as the Files-tab diff view so the change we
-        // explain matches exactly what the user sees (the PR's own changes,
-        // base = merge-base). Using the raw merge commits here could pick a
-        // base where the file differs, making the whole file look "added".
-        const range = await fetchPullRequestDiffRange(pr.adoPrId)
-        const head = range.head || pr.headCommit || undefined
-        const base = range.base || undefined
-        const after =
-          (await fetchFileContent(path, { commit: head, branch: pr.sourceBranch }).catch(
-            () => null
-          )) ?? ''
-        const before = base
-          ? ((await fetchFileContent(path, { commit: base }).catch(() => null)) ?? '')
-          : ''
-
-        const diff = buildFileDiff(path, before, after)
+        const diff = await pullRequestFileDiff(pr, path)
+        if (diff.unavailable) throw new Error(diff.unavailable)
         if (diff.lines.length === 0) {
           return ok('This file has no line changes to explain (metadata or rename only).')
         }
@@ -1003,11 +1009,11 @@ export function registerIpcHandlers(): void {
 
   handlePullRequest(
     IPC.prGetAdoComments,
-    async (_e, prId: number): Promise<IpcResult<AdoCommentThread[]>> => {
+    async (_e, prId: number): Promise<IpcResult<PrCommentThread[]>> => {
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
-        return ok(await fetchPullRequestComments(pr.adoPrId))
+        return ok(await pullRequestComments(pr.adoPrId))
       } catch (e) {
         return fail(e)
       }
@@ -1034,29 +1040,19 @@ export function registerIpcHandlers(): void {
         let diffText: string | undefined
         if (filePath) {
           try {
-            const range = await fetchPullRequestDiffRange(pr.adoPrId)
-            const head = range.head || pr.headCommit || undefined
-            const base = range.base || undefined
-            const after =
-              (await fetchFileContent(filePath, { commit: head, branch: pr.sourceBranch }).catch(
-                () => null
-              )) ?? ''
-            const before = base
-              ? ((await fetchFileContent(filePath, { commit: base }).catch(() => null)) ?? '')
-              : ''
-            const diff = buildFileDiff(filePath, before, after)
+            const diff = await pullRequestFileDiff(pr, filePath)
             const text = diff.lines
               .filter((l) => l.kind !== 'gap')
               .map((l) => (l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ') + l.text)
               .join('\n')
               .slice(0, 8000)
             diffText = text || undefined
-          } catch {
-            // context is optional
+          } catch (error) {
+            logger.warn('Could not load optional comment diff', { error: (error as Error).message })
           }
         }
 
-        return ok(await explainAdoComment({ filePath, line, commentText, diffText }, model))
+        return ok(await explainPrComment({ filePath, line, commentText, diffText }, model))
       } catch (e) {
         return fail(e)
       }
@@ -1075,6 +1071,11 @@ export function registerIpcHandlers(): void {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
         if (!filePath) return ok(null)
+        const github = currentGitHub()
+        if (github) {
+          const content = await github.readFile(filePath, pr.headCommit)
+          return ok(buildDiffSnippet(filePath, content, content, line))
+        }
         const range = await fetchPullRequestDiffRange(pr.adoPrId)
         const headCommit = range.head || pr.headCommit || undefined
         const baseCommit = range.base || undefined
@@ -1098,14 +1099,17 @@ export function registerIpcHandlers(): void {
     async (
       _e,
       prId: number,
-      threadId: number,
+      threadId: PrThreadId,
       content: string
-    ): Promise<IpcResult<AdoCommentThread[]>> => {
+    ): Promise<IpcResult<PrCommentThread[]>> => {
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
         const text = content.trim()
         if (!text) throw new Error('Reply is empty')
+        const github = currentGitHub()
+        if (github) return ok(await github.reply(pr.adoPrId, threadId, text))
+        if (typeof threadId !== 'number') throw new Error('Invalid Azure DevOps thread ID.')
         await replyToPullRequestThread(pr.adoPrId, threadId, text)
         // Return the refreshed threads so the UI shows the new reply immediately.
         return ok(await fetchPullRequestComments(pr.adoPrId))
@@ -1121,6 +1125,8 @@ export function registerIpcHandlers(): void {
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
+        const github = currentGitHub()
+        if (github) return ok(await github.changedFiles(pr.adoPrId, pr.headCommit))
         const { base, head } = await fetchPullRequestDiffRange(pr.adoPrId)
         if (!base || !head) {
           throw new Error('Could not determine the PR base/head commits')
@@ -1139,19 +1145,7 @@ export function registerIpcHandlers(): void {
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
-        const range = await fetchPullRequestDiffRange(pr.adoPrId)
-        const head = range.head || pr.headCommit || undefined
-        const base = range.base || undefined
-
-        const after =
-          (await fetchFileContent(path, { commit: head, branch: pr.sourceBranch }).catch(
-            () => null
-          )) ?? ''
-        const before = base
-          ? ((await fetchFileContent(path, { commit: base }).catch(() => null)) ?? '')
-          : ''
-
-        return ok(buildFileDiff(path, before, after))
+        return ok(await pullRequestFileDiff(pr, path))
       } catch (e) {
         return fail(e)
       }
@@ -1572,7 +1566,12 @@ export function registerIpcHandlers(): void {
 
   handlePullRequest(
     IPC.findingCreateFromAdoComment,
-    async (_e, prId: number, threadId: number, modelArg?: string): Promise<IpcResult<Finding>> => {
+    async (
+      _e,
+      prId: number,
+      threadId: PrThreadId,
+      modelArg?: string
+    ): Promise<IpcResult<Finding>> => {
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
@@ -1580,7 +1579,7 @@ export function registerIpcHandlers(): void {
 
         // Look up the thread live so we always work from the current text and
         // status, not whatever the renderer had cached.
-        const threads = await fetchPullRequestComments(pr.adoPrId)
+        const threads = await pullRequestComments(pr.adoPrId)
         const thread = threads.find((t) => t.id === threadId)
         if (!thread) throw new Error('Comment thread not found')
         if (thread.comments.length === 0) throw new Error('Comment thread is empty')
@@ -1601,7 +1600,8 @@ export function registerIpcHandlers(): void {
         // Prefer the thread's own anchor when the model didn't pick one — the
         // reviewer already told us exactly which file/line the concern is about.
         if (!draft.filePath && thread.filePath) draft.filePath = thread.filePath
-        if (draft.line == null && thread.line != null) draft.line = thread.line
+        if (thread.outdated || thread.leftSide) draft.line = null
+        else if (draft.line == null && thread.line != null) draft.line = thread.line
 
         const finding = repo.addManualFinding(prId, model, draft)
         repo.recomputeReviewStatus(prId)
@@ -1881,6 +1881,12 @@ export function registerIpcHandlers(): void {
         const review = repo.getReviewById(finding.reviewId)
         const pr = review ? repo.getPullRequest(review.prId) : null
 
+        const github = currentGitHub()
+        if (github && pr) {
+          const path = finding.filePath.replace(/^\/+/, '')
+          const content = await github.readFile(path, review?.reviewedCommit || pr.headCommit)
+          return ok(buildDiffSnippet(path, content, content, finding.line))
+        }
         const range = pr ? await fetchPullRequestDiffRange(pr.adoPrId) : null
         const headCommit = review?.reviewedCommit || range?.head || pr?.headCommit || undefined
         const baseCommit = range?.base || undefined
@@ -2032,7 +2038,7 @@ export function registerIpcHandlers(): void {
   handleFinding(IPC.findingPostComment, async (_e, findingId: number): Promise<IpcResult<null>> => {
     try {
       if (repo.getCurrentRepositoryProfile()?.provider === 'github')
-        throw new Error('GitHub profiles are read-only.')
+        throw new Error('Posting findings to GitHub is not supported yet.')
       const finding = repo.getFinding(findingId)
       if (!finding) throw new Error('Finding not found')
       if (!finding.comment) throw new Error('Draft a comment before posting')

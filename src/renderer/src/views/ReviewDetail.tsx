@@ -19,7 +19,7 @@ import { FindingCard } from '../components/FindingCard'
 import { Markdown } from '../components/Markdown'
 import { FilesTab, type FileRequest } from './FilesTab'
 import { ChatTab } from './ChatTab'
-import { AdoCommentsTab } from './AdoCommentsTab'
+import { CommentsTab } from './CommentsTab'
 
 interface Props {
   github: boolean
@@ -68,6 +68,7 @@ export function ReviewDetail({
   })
   const [reviewing, setReviewing] = useState(false)
   const [refreshingPr, setRefreshingPr] = useState(false)
+  const [filesRevision, setFilesRevision] = useState(0)
   const [progress, setProgress] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [explanation, setExplanation] = useState<string | null>(null)
@@ -332,7 +333,10 @@ export function ReviewDetail({
     ])
     setRefreshingPr(false)
     if (prRes.ok) {
-      if (prRes.data) setPr(prRes.data)
+      if (prRes.data) {
+        setPr(prRes.data)
+        if (github) setFilesRevision((revision) => revision + 1)
+      }
     } else setError(prRes.error)
     if (adoRes?.ok) setAdoDetails(adoRes.data)
   }
@@ -618,22 +622,15 @@ export function ReviewDetail({
         >
           Review{total > 0 ? ` (${total})` : ''}
         </button>
-        {!github && (
-          <>
-            <button
-              className={tab === 'files' ? 'tab active' : 'tab'}
-              onClick={() => setTab('files')}
-            >
-              Files
-            </button>
-            <button
-              className={tab === 'comments' ? 'tab active' : 'tab'}
-              onClick={() => setTab('comments')}
-            >
-              Comments
-            </button>
-          </>
-        )}
+        <button className={tab === 'files' ? 'tab active' : 'tab'} onClick={() => setTab('files')}>
+          Files
+        </button>
+        <button
+          className={tab === 'comments' ? 'tab active' : 'tab'}
+          onClick={() => setTab('comments')}
+        >
+          Comments
+        </button>
         <button className={tab === 'chat' ? 'tab active' : 'tab'} onClick={() => setTab('chat')}>
           Chat
         </button>
@@ -648,9 +645,10 @@ export function ReviewDetail({
       {error && <div className="banner err">{error}</div>}
 
       {/* Files tab stays mounted so it prefetches diffs in the background. */}
-      {!github && (
+      {pr && (
         <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
           <FilesTab
+            key={github ? `${pr.headCommit}:${filesRevision}` : prId}
             prId={prId}
             model={defaultModel}
             request={fileRequest}
@@ -660,7 +658,8 @@ export function ReviewDetail({
       )}
 
       {tab === 'comments' && (
-        <AdoCommentsTab
+        <CommentsTab
+          github={github}
           prId={prId}
           model={defaultModel}
           onOpenInFiles={openInFiles}
@@ -759,7 +758,7 @@ export function ReviewDetail({
                     finding={f}
                     model={defaultModel}
                     onChanged={load}
-                    onOpenInFiles={github ? undefined : openInFiles}
+                    onOpenInFiles={openInFiles}
                     onChatAbout={chatAboutFinding}
                     openCodeHandoff={
                       openCodeHandoffs.find((handoff) => handoff.findingId === f.id) ?? null

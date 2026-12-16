@@ -14,10 +14,17 @@ Copilot selects the review backend, not a GitHub repository connection.
 
 - **GitHub Copilot** is the review model backend. You sign in once via the GitHub
   OAuth **device flow** (no API key), and pick from the latest Claude / GPT models.
-- **GitHub.com** uses Octokit for read-only access to open PRs, patches and files
-  at the reviewed commit. Reviews, chat, explanations and comment drafts work
-  locally. Posting, votes, the Files and Comments tabs, and OpenCode handoffs
-  are not yet available for GitHub profiles.
+- **GitHub.com** uses Octokit to read open PRs, patches and files
+  at the reviewed commit. Use **Files** to browse diffs, explain changes or start
+  a chat about a file. From a finding, **View code** reads the reviewed commit
+  and **Show in Files** jumps to the current PR diff. Refresh the PR to reload
+  changes. GitHub may omit patches for binary or large files.
+  **Comments** shows PR discussion, review summaries and inline threads.
+  **Reply** posts to an inline thread; **Post PR comment** adds a new top-level
+  comment, since GitHub does not thread general comments. Both require
+  **Pull requests: Read and write**. Reading discussions, explaining comments
+  and creating local findings only require read access. Posting findings,
+  resolving threads, votes and OpenCode handoffs are not yet available for GitHub.
 - **Azure DevOps** is accessed through the official Microsoft
   [`@azure-devops/mcp`](https://github.com/microsoft/azure-devops-mcp) MCP server,
   spawned by the app and authenticated with a **Personal Access Token (PAT)**.

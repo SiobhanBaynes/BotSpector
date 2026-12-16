@@ -305,21 +305,24 @@ export interface SkillInstructions {
 }
 
 // A comment (by any author, incl. human reviewers) on an Azure DevOps PR thread.
-export interface AdoComment {
+export interface PrComment {
   author: string
   content: string
   date: string | null
 }
 
-// A comment thread on the Azure DevOps PR — including ones raised by other
-// people, not just those BotSpector posted. Anchored to a file/line when the
-// reviewer commented on code.
-export interface AdoCommentThread {
-  id: number
+// Azure uses numeric thread IDs. GitHub has separate ID spaces for PR comments,
+// review summaries and inline review comments.
+export type PrThreadId = number | `inline:${number}` | `general:${number}` | `review:${number}`
+
+export interface PrCommentThread {
+  id: PrThreadId
+  outdated?: boolean
+  leftSide?: boolean
   status: string | null
   filePath: string | null
   line: number | null
-  comments: AdoComment[]
+  comments: PrComment[]
 }
 
 export interface DiffLine {
@@ -360,10 +363,13 @@ export interface CodeSnippet {
 export interface ChangedFile {
   path: string
   changeType: string
+  previousPath?: string
+  diff?: FileDiff
 }
 
 export interface FileDiff {
   path: string
+  unavailable?: string
   lines: DiffLine[]
   added: number
   removed: number

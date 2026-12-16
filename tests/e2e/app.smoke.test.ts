@@ -221,6 +221,41 @@ test('launches the BotSpector desktop shell', async () => {
             { full_name: 'org/site' },
             { full_name: `org/${'long-name-'.repeat(9)}` }
           ])
+        if (
+          url.pathname === '/repos/org/site/issues/42/comments' ||
+          url.pathname === '/repos/org/site/pulls/42/reviews'
+        )
+          return Response.json([])
+        if (url.pathname === '/repos/org/site/pulls/42/comments')
+          return Response.json([
+            {
+              id: 8,
+              body: 'Why?',
+              path: 'example.ts',
+              line: 1,
+              user: { login: 'reviewer' },
+              created_at: '2026-01-02T00:00:00Z'
+            }
+          ])
+        if (url.pathname === '/repos/org/site/pulls/42/comments/8/replies')
+          return Response.json({
+            id: 9,
+            body: 'Because',
+            user: { login: 'author' },
+            created_at: '2026-01-03T00:00:00Z'
+          })
+        if (url.pathname === '/repos/org/site/pulls/42')
+          return Response.json({ head: { sha: 'abc' }, base: { sha: 'def' }, changed_files: 1 })
+        if (url.pathname === '/repos/org/site/pulls/42/files')
+          return Response.json([
+            {
+              filename: 'example.ts',
+              status: 'added',
+              additions: 1,
+              deletions: 0,
+              patch: '@@ -0,0 +1 @@\n+hello'
+            }
+          ])
         if (url.pathname === '/repos/org/site/pulls')
           return Response.json([
             {
@@ -257,6 +292,31 @@ test('launches the BotSpector desktop shell', async () => {
     expect(queue).toMatchObject({
       ok: true,
       data: [{ adoPrId: 42, title: 'GitHub change', headCommit: 'abc' }]
+    })
+    if (!queue.ok) throw new Error(queue.error)
+    const replies = await window.evaluate(async (id) => {
+      const api = (globalThis as typeof globalThis & { api: PreloadApi }).api
+      const comments = await api.getPrComments(id)
+      if (!comments.ok) throw new Error(comments.error)
+      return api.replyToPrComment(id, comments.data[0].id, 'Because')
+    }, queue.data[0].id)
+    expect(replies).toMatchObject({
+      ok: true,
+      data: [{ id: 'inline:8', comments: [{ content: 'Why?' }, { content: 'Because' }] }]
+    })
+    const files = await window.evaluate(
+      (id) => (globalThis as typeof globalThis & { api: PreloadApi }).api.getChangedFiles(id),
+      queue.data[0].id
+    )
+    expect(files).toMatchObject({
+      ok: true,
+      data: [
+        {
+          path: 'example.ts',
+          changeType: 'add',
+          diff: { lines: [{ kind: 'add', newLine: 1, text: 'hello' }] }
+        }
+      ]
     })
   } finally {
     await app.close()

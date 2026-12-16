@@ -53,15 +53,17 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
     if (files.length === 0) return
     let cancelled = false
     async function prefetch(): Promise<void> {
-      let count = 0
-      for (const f of files) {
+      const pending = files.filter((file) => !file.diff)
+      let count = files.length - pending.length
+      setPrefetched(count)
+      for (const f of pending) {
         if (cancelled) return
         const res = await window.api.getFileDiff(prId, f.path)
         if (cancelled) return
         if (res.ok) setDiffs((d) => ({ ...d, [f.path]: res.data }))
         count++
-        setPrefetched(count)
       }
+      setPrefetched(count)
     }
     void prefetch()
     return () => {
@@ -70,7 +72,7 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
   }, [files, prId])
 
   async function ensureDiff(path: string): Promise<void> {
-    if (diffs[path]) return
+    if (diffs[path] || files.some((file) => file.path === path && file.diff)) return
     const res = await window.api.getFileDiff(prId, path)
     if (res.ok) setDiffs((d) => ({ ...d, [path]: res.data }))
     else setError(res.error)
@@ -78,8 +80,18 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
 
   // Respond to an external request to open a specific file (from a finding).
   useEffect(() => {
-    if (!request) return
-    const { path, line } = request
+    if (!request || !files.length) return
+    const { line } = request
+    const name = request.path.replace(/^\/+/, '')
+    const file =
+      files.find((f) => f.path.replace(/^\/+/, '') === name) ??
+      files.find((f) => f.previousPath === name)
+    if (!file) {
+      setError(`${request.path} is not in the changed files for this PR.`)
+      return
+    }
+    const { path } = file
+    setError(null)
     setOpen((o) => ({ ...o, [path]: true }))
     setHighlight({ path, line })
     void ensureDiff(path)
@@ -88,7 +100,7 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
     }, 120)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request?.nonce])
+  }, [request?.nonce, files])
 
   async function toggle(path: string): Promise<void> {
     const isOpen = !!open[path]
@@ -126,7 +138,7 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
       )}
 
       {files.map((f) => {
-        const diff = diffs[f.path]
+        const diff = f.diff ?? diffs[f.path]
         const hl = highlight?.path === f.path ? highlight.line : null
         return (
           <div
@@ -141,7 +153,9 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
               <span className={`change-badge ${f.changeType.toLowerCase().replace(/[^a-z]/g, '')}`}>
                 {changeLabel(f.changeType)}
               </span>
-              <span className="file-path mono">{f.path}</span>
+              <span className="file-path mono">
+                {f.previousPath ? `${f.previousPath} → ${f.path}` : f.path}
+              </span>
               {diff && (
                 <span className="file-stat">
                   <span className="stat-add">+{diff.added}</span>{' '}
@@ -160,7 +174,7 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
                   <button
                     className="btn small-btn"
                     onClick={() => void explainChange(f.path)}
-                    disabled={!!explaining[f.path]}
+                    disabled={!!explaining[f.path] || !!diff?.unavailable}
                   >
                     {explaining[f.path] ? 'Explaining…' : 'Explain this change'}
                   </button>
@@ -178,7 +192,8 @@ export function FilesTab({ prId, model, request, onChatAbout }: Props): JSX.Elem
                     <span className="spinner" /> Loading diff…
                   </div>
                 )}
-                {diff && diff.lines.length === 0 && (
+                {diff?.unavailable && <div className="muted small">{diff.unavailable}</div>}
+                {diff && !diff.unavailable && diff.lines.length === 0 && (
                   <div className="muted small">No line changes (metadata or rename only).</div>
                 )}
                 {diff && diff.lines.length > 0 && (

@@ -939,10 +939,10 @@ export async function explainFileChange(
 }
 
 /**
- * Explain an Azure DevOps comment thread (often written by a human reviewer) to
+ * Explain a PR comment thread (often written by a human reviewer) to
  * the PR author: what's being asked, why it matters, and how to address it.
  */
-export async function explainAdoComment(
+export async function explainPrComment(
   input: { filePath: string | null; line: number | null; commentText: string; diffText?: string },
   model: string
 ): Promise<string> {
