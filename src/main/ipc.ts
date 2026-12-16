@@ -68,7 +68,8 @@ import {
   replyToPullRequestThread,
   postPullRequestComment
 } from './mcp/adoService'
-import { azureDevOps } from './providers/azureDevOps'
+import { azureDevOps, azureReview } from './providers/azureDevOps'
+import { validFindingLine } from './providers/reviewProvider'
 import { githubRepository, listGitHubRepositories } from './providers/github'
 import {
   assessFindingResolution,
@@ -79,6 +80,7 @@ import {
   explainPrComment,
   explainPullRequest,
   extractFindingFromChat,
+  locateFindingLine,
   refineComment,
   reviewPullRequest
 } from './agent/reviewer'
@@ -272,8 +274,8 @@ function pullRequestComments(number: number) {
   return currentGitHub()?.comments(number) ?? fetchPullRequestComments(number)
 }
 
-function reviewProvider(head?: string) {
-  return currentGitHub()?.review(head) ?? azureDevOps
+function reviewProvider() {
+  return currentGitHub()?.review() ?? azureDevOps
 }
 
 async function pullRequestFileDiff(pr: PullRequest, path: string): Promise<FileDiff> {
@@ -1297,7 +1299,7 @@ export function registerIpcHandlers(): void {
       ]
     }
     const { findings, additions, raw } = await reviewPullRequest(
-      reviewProvider(headCommit),
+      currentGitHub()?.review(headCommit) ?? azureReview(pr.adoPrId, headCommit, buildFileDiff),
       pr.adoPrId,
       model,
       instructions,
@@ -1978,6 +1980,45 @@ export function registerIpcHandlers(): void {
   )
 
   handleFinding(
+    IPC.findingLocateLine,
+    async (
+      _e,
+      findingId: number,
+      line: number | null,
+      model?: string
+    ): Promise<IpcResult<number>> => {
+      try {
+        const finding = repo.getFinding(findingId)
+        if (!finding?.filePath) throw new Error('Select a finding with a file.')
+        if (finding.comment?.status === 'posted' || finding.status === 'posted' || finding.line)
+          throw new Error('Only unposted findings without a line can be located.')
+        const prId = repo.getPrIdForFinding(findingId)
+        const pr = prId == null ? null : repo.getPullRequest(prId)
+        const head = repo.findingSourceCommit(findingId)
+        if (!pr || head !== pr.headCommit)
+          throw new Error('Re-review the latest commit before choosing a line.')
+        const path = finding.filePath.replace(/^\/+/, '')
+        const github = currentGitHub()
+        const diff = await (github
+          ? github.fileDiff(pr.adoPrId, head, path)
+          : azureReview(pr.adoPrId, head, buildFileDiff).getDiff(path))
+        if (diff.unavailable) throw new Error(diff.unavailable)
+        const anchor =
+          line === null ? await locateFindingLine(finding, diff, resolveModel(model)) : line
+        if (!validFindingLine(diff, anchor))
+          throw new Error(
+            'No reliable line found. Choose a line in Files or leave the finding unanchored.'
+          )
+        if (postingFindings.has(findingId)) throw new Error('This finding is being posted.')
+        repo.setMissingFindingLine(findingId, head, anchor)
+        return ok(anchor)
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  handleFinding(
     IPC.findingGetCode,
     async (_e, findingId: number): Promise<IpcResult<CodeSnippet | null>> => {
       try {
@@ -1988,14 +2029,15 @@ export function registerIpcHandlers(): void {
         const review = repo.getReviewById(finding.reviewId)
         const pr = review ? repo.getPullRequest(review.prId) : null
 
+        const reviewedHead = repo.recordedFindingCommit(findingId) || review?.reviewedCommit
         const github = currentGitHub()
         if (github && pr) {
           const path = finding.filePath.replace(/^\/+/, '')
-          const content = await github.readFile(path, review?.reviewedCommit || pr.headCommit)
+          const content = await github.readFile(path, reviewedHead || pr.headCommit)
           return ok(buildDiffSnippet(path, content, content, finding.line))
         }
         const range = pr ? await fetchPullRequestDiffRange(pr.adoPrId) : null
-        const headCommit = review?.reviewedCommit || range?.head || pr?.headCommit || undefined
+        const headCommit = reviewedHead || range?.head || pr?.headCommit || undefined
         const baseCommit = range?.base || undefined
 
         // Fetch "after" (head) and "before" (base) versions of the file.

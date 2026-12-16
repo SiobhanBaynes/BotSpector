@@ -221,6 +221,12 @@ const api = {
     ipcRenderer.invoke(IPC.findingExplain, findingId, model),
   getFindingCode: (findingId: number): Promise<IpcResult<CodeSnippet | null>> =>
     ipcRenderer.invoke(IPC.findingGetCode, findingId),
+  locateFindingLine: (
+    findingId: number,
+    line: number | null,
+    model?: string
+  ): Promise<IpcResult<number>> =>
+    ipcRenderer.invoke(IPC.findingLocateLine, findingId, line, model),
   draftComment: (findingId: number, model?: string): Promise<IpcResult<string>> =>
     ipcRenderer.invoke(IPC.findingDraftComment, findingId, model),
   refineComment: (

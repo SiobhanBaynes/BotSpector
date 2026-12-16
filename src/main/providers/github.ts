@@ -9,7 +9,7 @@ import type {
   PrCommentThread,
   PrThreadId
 } from '../../shared/types'
-import type { ReviewProvider } from './reviewProvider'
+import { numberedPatch, patchTool, validFindingLine, type ReviewProvider } from './reviewProvider'
 
 function client(token: string) {
   if (!token.trim()) throw new Error('Enter a GitHub repository token.')
@@ -40,12 +40,7 @@ function commentSide(files: GitHubFile[], path: string, line: number | null): 'L
   const file = files.find((item) => item.filename === path)
   if (!file) throw new Error(`${path} is not in the current GitHub diff. Nothing was posted.`)
   const side = file.status === 'removed' ? 'LEFT' : 'RIGHT'
-  if (
-    line != null &&
-    !githubDiff(file).lines.some(
-      (entry) => (side === 'LEFT' ? entry.oldLine : entry.newLine) === line
-    )
-  ) {
+  if (line != null && !validFindingLine(githubDiff(file), line)) {
     throw new Error(`Line ${line} is not in the GitHub diff for ${path}. Nothing was posted.`)
   }
   return side
@@ -126,7 +121,7 @@ function githubDiff(file: GitHubFile): FileDiff {
         'GitHub returned an incomplete diff. Open the PR on GitHub to see the full change.'
     }
   }
-  return { path, added, removed, lines }
+  return { path, added, removed, lines, ...(file.status === 'removed' ? { leftSide: true } : {}) }
 }
 
 function comment(item: {
@@ -506,14 +501,20 @@ export function githubRepository(token: string, owner: string, repo: string) {
     },
     review(expectedHead?: string): ReviewProvider {
       let head = ''
-      const patches = new Map<string, string | undefined>()
+      const patches = new Map<string, GitHubFile>()
+      async function getDiff(path: string) {
+        const file = patches.get(path.replace(/^\/+/, ''))
+        if (!file) throw new Error(`${path} is not in the GitHub diff.`)
+        return githubDiff(file)
+      }
       return {
         name: 'GitHub',
+        getDiff,
         async getPullRequestContext(pull_number) {
           const { pr, files } = await snapshot(pull_number, expectedHead)
           head = pr.head.sha
           patches.clear()
-          for (const file of files) patches.set(file.filename, file.patch)
+          for (const file of files) patches.set(file.filename, file)
           return {
             summary: [
               `${owner}/${repo} #${pull_number}: ${pr.title}`,
@@ -528,21 +529,12 @@ export function githubRepository(token: string, owner: string, repo: string) {
           }
         },
         async listReadTools() {
-          const parameters = {
-            type: 'object',
-            properties: { path: { type: 'string' } },
-            required: ['path']
-          }
           return [
-            {
-              name: 'read_patch',
-              description: 'Read the GitHub patch for one changed file.',
-              parameters
-            },
+            patchTool,
             {
               name: 'read_file',
               description: 'Read a repository text file at the PR head.',
-              parameters
+              parameters: patchTool.parameters
             }
           ]
         },
@@ -551,9 +543,7 @@ export function githubRepository(token: string, owner: string, repo: string) {
             throw new Error('Use a repository-relative file path from the PR.')
           }
           if (name === 'read_patch') {
-            const patch = patches.get(path)
-            if (!patch) throw new Error(`GitHub did not provide a patch for ${path}.`)
-            return patch
+            return numberedPatch(await getDiff(path))
           }
           if (name !== 'read_file') throw new Error(`Unsupported GitHub tool: ${name}`)
           return readFile(path, head)

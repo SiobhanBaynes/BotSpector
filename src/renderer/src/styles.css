@@ -1849,6 +1849,14 @@ a {
   color: var(--muted);
   user-select: none;
 }
+.code-line .pick-line {
+  font: inherit;
+  background: var(--panel);
+  color: var(--accent);
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
 .code-line .sign {
   flex: 0 0 auto;
   width: 16px;

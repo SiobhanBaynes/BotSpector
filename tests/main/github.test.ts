@@ -372,13 +372,23 @@ describe('GitHub repository access', () => {
     request
       .mockResolvedValueOnce(Response.json(pr))
       .mockResolvedValueOnce(
-        Response.json([{ filename: 'src/a.ts', status: 'modified', patch: '+hello' }])
+        Response.json([
+          {
+            filename: 'src/a.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 1,
+            patch: '@@ -21,2 +21,2 @@\n keep\n-old\n+hello'
+          }
+        ])
       )
       .mockResolvedValueOnce(Response.json(pr))
       .mockResolvedValueOnce(Response.json({ encoding: 'base64', content: 'aGVsbG8=' }))
     const provider = githubRepository('test', 'org', 'one').review('abc')
     expect((await provider.getPullRequestContext(12)).summary).toContain('src/a.ts')
-    expect(await provider.callReadTool('read_patch', { path: 'src/a.ts' })).toBe('+hello')
+    expect(await provider.callReadTool('read_patch', { path: 'src/a.ts' })).toBe(
+      '21:  keep\n-: -old\n22: +hello'
+    )
     expect(await provider.callReadTool('read_file', { path: 'src/a.ts', ref: 'main' })).toBe(
       'hello'
     )
@@ -462,7 +472,7 @@ describe('GitHub repository access', () => {
     const files = await githubRepository('test', 'org', 'one').changedFiles(12, 'abc')
     expect(files[0]).toMatchObject({
       changeType: 'delete',
-      diff: { lines: [{ kind: 'del', oldLine: 1, newLine: null }] }
+      diff: { leftSide: true, lines: [{ kind: 'del', oldLine: 1, newLine: null }] }
     })
     expect(files[1].diff).toEqual({ path: 'renamed', added: 0, removed: 0, lines: [] })
     expect(files[2].diff?.unavailable).toContain('no text diff')

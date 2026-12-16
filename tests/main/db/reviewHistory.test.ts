@@ -18,6 +18,7 @@ import {
   findingSourceCommit,
   markCommentPosted,
   markReviewDraftsPosted,
+  setMissingFindingLine,
   validateReviewDrafts,
   upsertComment,
   setReviewStatus,
@@ -102,6 +103,30 @@ describe('review history persistence', () => {
       'posted',
       'draft'
     ])
+  })
+
+  it('anchors only missing lines at the current commit and preserves the saved draft', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(
+      prId,
+      'model',
+      ['F-001', 'F-002', 'F-003'].map((id) => ({ ...finding(id), line: null })),
+      '',
+      'head'
+    )
+    const [first, second, third] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'Keep this')
+    setMissingFindingLine(first.id, 'head', 17)
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      line: 17,
+      comment: { draftText: 'Keep this' }
+    })
+    expect(() => setMissingFindingLine(first.id, 'head', 18)).toThrow('changed')
+    upsertComment(second.id, 'Already posted')
+    markCommentPosted(second.id, 123)
+    expect(() => setMissingFindingLine(second.id, 'head', 17)).toThrow('changed')
+    updatePullRequestHeadCommit(prId, 'new')
+    expect(() => setMissingFindingLine(third.id, 'head', 17)).toThrow('changed')
   })
 
   it('keeps the original finding anchor when signing off or reviewing a newer commit', () => {

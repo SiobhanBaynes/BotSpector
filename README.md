@@ -6,6 +6,18 @@ with a GitHub Copilot–powered agent. Findings are grouped into
 **Blocking / High / Medium / Low / Nit**, each with its own ID and status, and can
 be expanded, explained, drafted into a comment, and posted back to the PR.
 
+## Finding lines
+
+For GitHub and Azure DevOps, BotSpector gives Copilot numbered diffs and
+checks code-specific findings against the reviewed commit. If a line is
+missing or invalid, Copilot can make a follow-up request to locate it.
+File-wide findings can stay unanchored.
+
+On an unposted finding with a file but no line, **Locate line** asks Copilot
+to find the line without rerunning the review. Or use **Choose in Files**
+and click an underlined line number. Both save the location locally, keep
+your draft and post nothing. If the PR has changed, run a fresh review first.
+
 ## How it works
 
 The review agent gets PR context and read-only tools from a repository provider.

@@ -1,6 +1,12 @@
 import { callTool, listTools } from '../mcp/adoClient'
-import { getPullRequestContext } from '../mcp/adoService'
-import type { ReviewProvider } from './reviewProvider'
+import {
+  fetchChangedFiles,
+  fetchFileContentRest,
+  fetchPullRequestDiffRange,
+  getPullRequestContext
+} from '../mcp/adoService'
+import type { FileDiff } from '../../shared/types'
+import { numberedPatch, patchTool, type ReviewProvider } from './reviewProvider'
 
 // Only expose known reads. Whole-PR changes are too large for the model;
 // the seed context already lists changed files for individual inspection.
@@ -85,4 +91,46 @@ export const azureDevOps: ReviewProvider = {
     if (!isReadOnlyReviewTool(name)) throw new Error(`Unsupported review tool: ${name}`)
     return callTool(name, args)
   }
+}
+
+export function azureReview(
+  prNumber: number,
+  expectedHead: string,
+  buildDiff: (path: string, before: string, after: string) => FileDiff
+) {
+  async function changes() {
+    const { base, head } = await fetchPullRequestDiffRange(prNumber)
+    if (!base || !head || head !== expectedHead)
+      throw new Error('The Azure DevOps PR changed. Refresh and review the latest commit.')
+    return { base, head, files: await fetchChangedFiles(base, head) }
+  }
+  let snapshot: ReturnType<typeof changes> | undefined
+  const cache = new Map<string, FileDiff>()
+  async function getDiff(path: string) {
+    const { base, head, files } = await (snapshot ??= changes())
+    const file = files.find((f) => f.path.replace(/^\/+/, '') === path.replace(/^\/+/, ''))
+    if (!file) throw new Error(`${path} is not in the Azure DevOps diff.`)
+    const cached = cache.get(file.path)
+    if (cached) return cached
+    const [before, after] = await Promise.all([
+      fetchFileContentRest(file.path, { commit: base }),
+      fetchFileContentRest(file.path, { commit: head })
+    ])
+    if (before == null || after == null) throw new Error(`Could not read both versions of ${path}.`)
+    const diff = buildDiff(file.path, before, after)
+    cache.set(file.path, diff)
+    return diff
+  }
+  return {
+    ...azureDevOps,
+    getDiff,
+    async listReadTools() {
+      return [...(await azureDevOps.listReadTools()), patchTool]
+    },
+    async callReadTool(name, args) {
+      if (name !== 'read_patch') return azureDevOps.callReadTool(name, args)
+      if (typeof args.path !== 'string') throw new Error('Specify a changed file path.')
+      return numberedPatch(await getDiff(args.path))
+    }
+  } satisfies ReviewProvider
 }

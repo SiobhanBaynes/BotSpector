@@ -746,7 +746,7 @@ export async function fetchPullRequestComments(adoPrId: number): Promise<PrComme
  *   - '' when the file does not exist at that version (added/deleted), and
  *   - null when REST is unavailable (no PAT/config) so callers can fall back.
  */
-async function fetchFileContentRest(
+export async function fetchFileContentRest(
   filePath: string,
   opts: { commit?: string; branch?: string }
 ): Promise<string | null> {

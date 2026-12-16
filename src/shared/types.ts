@@ -383,6 +383,8 @@ export interface ChangedFile {
 
 export interface FileDiff {
   path: string
+  /** GitHub anchors comments on removed files to the base version. */
+  leftSide?: boolean
   unavailable?: string
   lines: DiffLine[]
   added: number

@@ -86,6 +86,9 @@ export function ReviewDetail({
     setSelectedDrafts([])
   }, [prId, pr?.headCommit])
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
+  useEffect(() => {
+    if (tab !== 'files') setFileRequest(null)
+  }, [tab])
   const [pinnedChange, setPinnedChange] = useState<PinnedChange | null>(null)
   const [openCodeHandoffs, setOpenCodeHandoffs] = useState<OpenCodeHandoff[]>([])
   const [chatHistoryRefreshNonce, setChatHistoryRefreshNonce] = useState(0)
@@ -181,6 +184,22 @@ export function ReviewDetail({
       }
     }
   }, [prId])
+
+  async function pickLine(line: number | null): Promise<void> {
+    const finding = fileRequest?.finding
+    if (!finding) return
+    setError(null)
+    if (line != null) {
+      const result = await window.api.locateFindingLine(finding.id, line)
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
+      await load()
+    }
+    setTab('review')
+    setFindingFocus((current) => ({ id: finding.id, nonce: (current?.nonce ?? 0) + 1 }))
+  }
 
   useEffect(() => {
     void load()
@@ -683,7 +702,8 @@ export function ReviewDetail({
       {pr && (
         <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
           <FilesTab
-            key={github ? `${pr.headCommit}:${filesRevision}` : prId}
+            key={`${prId}:${pr.headCommit}:${filesRevision}`}
+            onPickLine={pickLine}
             prId={prId}
             model={defaultModel}
             request={fileRequest}
@@ -789,6 +809,16 @@ export function ReviewDetail({
                 {items.map((f) => (
                   <FindingCard
                     github={github}
+                    onPickLine={({ id, publicId, filePath }) => {
+                      if (!filePath) return
+                      setFileRequest({
+                        path: filePath,
+                        line: null,
+                        nonce: Date.now(),
+                        finding: { id, publicId }
+                      })
+                      setTab('files')
+                    }}
                     queued={selectedDrafts.some((d) => d.findingId === f.id)}
                     reviewBusy={submittingReview}
                     onToggleReview={drafts.find(({ finding }) => finding.id === f.id)?.toggle}

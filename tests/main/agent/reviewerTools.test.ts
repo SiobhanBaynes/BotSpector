@@ -3,16 +3,30 @@ import type { Finding } from '../../../src/shared/types'
 
 vi.mock('../../../src/main/copilot/client', () => ({ complete: vi.fn() }))
 vi.mock('../../../src/main/mcp/adoClient', () => ({ listTools: vi.fn() }))
-vi.mock('../../../src/main/mcp/adoService', () => ({ getPullRequestContext: vi.fn() }))
+vi.mock('../../../src/main/mcp/adoService', () => ({
+  getPullRequestContext: vi.fn(),
+  fetchPullRequestDiffRange: vi.fn(),
+  fetchChangedFiles: vi.fn(),
+  fetchFileContentRest: vi.fn()
+}))
 vi.mock('../../../src/main/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }))
 
 import { complete } from '../../../src/main/copilot/client'
 import { listTools } from '../../../src/main/mcp/adoClient'
-import { getPullRequestContext } from '../../../src/main/mcp/adoService'
+import {
+  getPullRequestContext,
+  fetchPullRequestDiffRange,
+  fetchChangedFiles,
+  fetchFileContentRest
+} from '../../../src/main/mcp/adoService'
 import { reviewPullRequest } from '../../../src/main/agent/reviewer'
-import { azureDevOps, isReadOnlyReviewTool } from '../../../src/main/providers/azureDevOps'
+import {
+  azureDevOps,
+  azureReview,
+  isReadOnlyReviewTool
+} from '../../../src/main/providers/azureDevOps'
 
 describe('reviewer tool safety', () => {
   it.each([
@@ -59,6 +73,45 @@ describe('reviewer tool safety', () => {
       expect(provider.callReadTool).toHaveBeenCalledWith('read_file', { path: 'index.ts' })
       expect(getPullRequestContext).not.toHaveBeenCalled()
       expect(listTools).not.toHaveBeenCalled()
+    })
+
+    it('checks reported lines and recovers missing lines from a single pinned Azure diff', async () => {
+      vi.mocked(fetchPullRequestDiffRange).mockResolvedValue({ base: 'base', head: 'head' })
+      vi.mocked(fetchChangedFiles).mockResolvedValue([{ path: '/a.ts', changeType: 'edit' }])
+      vi.mocked(fetchFileContentRest).mockResolvedValueOnce('old').mockResolvedValueOnce('new')
+      const provider = azureReview(42, 'head', (path) => ({
+        path,
+        added: 1,
+        removed: 1,
+        lines: [
+          { kind: 'del', oldLine: 7, newLine: null, text: 'old' },
+          { kind: 'add', oldLine: null, newLine: 12, text: 'new' }
+        ]
+      }))
+      const report = [12, null, 7].map((line) => ({
+        title: 'Check call',
+        description: 'Details',
+        bucket: 'High',
+        file: 'a.ts',
+        line
+      }))
+      vi.mocked(complete)
+        .mockResolvedValueOnce({ content: JSON.stringify({ findings: report }), toolCalls: [] })
+        .mockResolvedValueOnce({ content: '{"line":12}', toolCalls: [] })
+        .mockResolvedValueOnce({ content: '{"line":7}', toolCalls: [] })
+      const result = await reviewPullRequest(provider, 42, 'test-model')
+      expect(result.findings.map((f) => f.line)).toEqual([12, 12, null])
+      expect(vi.mocked(complete).mock.calls[1][0].messages[1].content).toContain('12: +new')
+      expect(await provider.callReadTool('read_patch', { path: '/a.ts' })).toBe('-: -old\n12: +new')
+      expect(fetchFileContentRest).toHaveBeenCalledTimes(2)
+      expect(fetchFileContentRest).toHaveBeenCalledWith('/a.ts', { commit: 'head' })
+    })
+
+    it('refuses to locate a line on a different Azure head', async () => {
+      vi.mocked(fetchPullRequestDiffRange).mockResolvedValue({ base: 'base', head: 'updated' })
+      const provider = azureReview(42, 'original', vi.fn())
+      await expect(provider.getDiff('a.ts')).rejects.toThrow('changed')
+      expect(fetchFileContentRest).not.toHaveBeenCalled()
     })
 
     it('normalizes findings with missing or nullable optional fields', async () => {

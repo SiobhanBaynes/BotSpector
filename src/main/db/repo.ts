@@ -1138,14 +1138,19 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
   })
 }
 
-export function findingSourceCommit(findingId: number): string {
+export function recordedFindingCommit(findingId: number): string | null {
   const row = getDb().prepare('SELECT source_commit FROM findings WHERE id = ?').get(findingId) as
     { source_commit: string | null } | undefined
-  if (!row?.source_commit)
+  return row?.source_commit ?? null
+}
+
+export function findingSourceCommit(findingId: number): string {
+  const commit = recordedFindingCommit(findingId)
+  if (!commit)
     throw new Error(
       'This finding has no recorded source commit. Run a fresh review before posting.'
     )
-  return row.source_commit
+  return commit
 }
 
 export function getFinding(findingId: number): Finding | null {
@@ -1156,6 +1161,21 @@ export function getFinding(findingId: number): Finding | null {
   const commentRow = db.prepare('SELECT * FROM comments WHERE finding_id = ?').get(findingId) as
     CommentRow | undefined
   return mapFinding(fr, commentRow ? mapComment(commentRow) : null)
+}
+
+export function setMissingFindingLine(findingId: number, head: string, line: number): void {
+  const result = getDb()
+    .prepare(
+      `UPDATE findings SET line = ?
+    WHERE id = ? AND source_commit = ? AND (line IS NULL OR line <= 0)
+    AND status != 'posted'
+    AND NOT EXISTS (SELECT 1 FROM comments WHERE finding_id = findings.id AND status = 'posted')
+    AND EXISTS (SELECT 1 FROM reviews r JOIN pull_requests p ON p.id = r.pr_id
+      WHERE r.id = findings.review_id AND p.head_commit = findings.source_commit)`
+    )
+    .run(line, findingId, head)
+  if (!result.changes)
+    throw new Error('This finding or PR changed. Refresh before choosing a line.')
 }
 
 export function setFindingStatus(findingId: number, status: FindingStatus): void {

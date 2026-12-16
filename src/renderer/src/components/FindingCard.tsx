@@ -14,6 +14,7 @@ interface Props {
   queued: boolean
   reviewBusy: boolean
   onToggleReview?: () => void
+  onPickLine: (finding: Finding) => void
   finding: Finding
   model: string
   onChanged: () => Promise<void> | void
@@ -95,6 +96,7 @@ export function FindingCard({
   queued,
   reviewBusy,
   onToggleReview,
+  onPickLine,
   finding,
   model,
   onChanged,
@@ -196,6 +198,16 @@ export function FindingCard({
       setExpanded(true)
       const res = await window.api.explainFinding(finding.id, model)
       if (!res.ok) throw new Error(res.error)
+      await onChanged()
+    })
+  }
+
+  async function locateLine(): Promise<void> {
+    await withBusy('locate', async () => {
+      const res = await window.api.locateFindingLine(finding.id, null, model)
+      if (!res.ok) throw new Error(res.error)
+      setCode(null)
+      setShowCode(false)
       await onChanged()
     })
   }
@@ -471,6 +483,32 @@ export function FindingCard({
             <div className="finding-loc mono small">
               {finding.filePath}
               {finding.line ? `:${finding.line}` : ''}
+              {!finding.line &&
+                finding.comment?.status !== 'posted' &&
+                finding.status !== 'posted' && (
+                  <div className="ado-panel-row">
+                    <span className="muted">
+                      {github
+                        ? 'No line identified. Add to review needs a line.'
+                        : 'No line identified.'}
+                    </span>
+                    <button
+                      className="btn small-btn"
+                      disabled={!!busy || reviewBusy}
+                      onClick={locateLine}
+                    >
+                      {busy === 'locate' ? 'Locating…' : 'Locate line'}
+                    </button>
+                    <button
+                      className="btn small-btn"
+                      disabled={!!busy || reviewBusy || dirty}
+                      title={dirty ? 'Save edits before switching tabs' : undefined}
+                      onClick={() => onPickLine(finding)}
+                    >
+                      Choose in Files
+                    </button>
+                  </div>
+                )}
             </div>
           )}
 
