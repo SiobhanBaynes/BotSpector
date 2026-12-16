@@ -892,6 +892,21 @@ export function registerIpcHandlers(): void {
   const checkedLines = new Map<number, string>()
   const submittingReviews = new Set<number>()
   handlePullRequest(
+    IPC.prSetReviewQueued,
+    (_e, prId: number, ids: number[], queued: boolean): IpcResult<null> => {
+      try {
+        if (repo.getCurrentRepositoryProfile()?.provider !== 'github')
+          throw new Error('Select a GitHub pull request.')
+        if (submittingReviews.has(prId) || ids.some((id) => postingFindings.has(id)))
+          throw new Error('Wait for posting to finish.')
+        repo.setReviewQueued(prId, ids, queued)
+        return ok(null)
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+  handlePullRequest(
     IPC.prPendingGitHubReview,
     async (_e, prId: number): Promise<IpcResult<PendingGitHubReview | null>> => {
       try {
@@ -1335,7 +1350,7 @@ export function registerIpcHandlers(): void {
       // by other models, plus this model's own findings that we preserve (those
       // with a posted comment).
       (repo.getReviewForPr(prId)?.findings ?? []).filter(
-        (f) => f.model !== model || f.comment?.status === 'posted'
+        (f) => f.model !== model || f.comment?.status === 'posted' || f.reviewQueued
       ),
       skill,
       depth
@@ -2275,6 +2290,8 @@ export function registerIpcHandlers(): void {
       if (!finding) throw new Error('Finding not found')
       if (!finding.comment) throw new Error('Draft a comment before posting')
       if (finding.comment.status === 'posted') throw new Error('This comment was already posted.')
+      if (finding.reviewQueued)
+        throw new Error('Remove this draft from the review before posting separately.')
 
       // Find the PR this finding belongs to.
       const review = repo.getReviewById(finding.reviewId)

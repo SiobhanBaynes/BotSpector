@@ -128,6 +128,8 @@ const api = {
     ipcRenderer.invoke(IPC.prGetAdoDetails, prId),
   setVote: (prId: number, vote: number): Promise<IpcResult<PrAdoDetails | null>> =>
     ipcRenderer.invoke(IPC.prSetVote, prId, vote),
+  setReviewQueued: (prId: number, ids: number[], queued: boolean): Promise<IpcResult<null>> =>
+    ipcRenderer.invoke(IPC.prSetReviewQueued, prId, ids, queued),
   pendingGitHubReview: (prId: number): Promise<IpcResult<PendingGitHubReview | null>> =>
     ipcRenderer.invoke(IPC.prPendingGitHubReview, prId),
   submitGitHubReview: (

@@ -81,15 +81,12 @@ export function ReviewDetail({
   const [explainProgress, setExplainProgress] = useState('')
   const [filter, setFilter] = useState<StatusFilter>('all')
   const [tab, setTab] = useState<Tab>('review')
-  const [selectedDrafts, setSelectedDrafts] = useState<GitHubReviewDraft[]>([])
+  const [savingQueue, setSavingQueue] = useState(false)
   const [submittingReview, setSubmittingReview] = useState(false)
   const [locationChecks, setLocationChecks] = useState<
     Record<number, { head: string; error?: string }>
   >({})
   const [locating, setLocating] = useState(false)
-  useEffect(() => {
-    setSelectedDrafts([])
-  }, [prId, pr?.headCommit])
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
   useEffect(() => {
     if (tab !== 'files') setFileRequest(null)
@@ -503,22 +500,34 @@ export function ReviewDetail({
     }
     void locate()
   }, [isReviewing, locating, locationChecks, pr, prId, review])
+  async function updateQueue(ids: number[], queued: boolean): Promise<void> {
+    setSavingQueue(true)
+    setError(null)
+    try {
+      const result = await window.api.setReviewQueued(prId, ids, queued)
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
+      setReview((current) =>
+        current?.prId === prId
+          ? {
+              ...current,
+              findings: current.findings.map((f) =>
+                ids.includes(f.id) ? { ...f, reviewQueued: queued } : f
+              )
+            }
+          : current
+      )
+    } finally {
+      setSavingQueue(false)
+    }
+  }
   const drafts =
     github && pr?.status === 'active' && review?.prId === pr.id
-      ? review.findings
-          .filter((f) => f.anchorCommit === pr.headCommit)
-          .flatMap(inlineReviewDraft)
-          .map(({ finding, draft }) => ({
-            finding,
-            draft,
-            toggle: () =>
-              setSelectedDrafts((current) =>
-                current.some((d) => d.findingId === finding.id)
-                  ? current.filter((d) => d.findingId !== finding.id)
-                  : [...current, draft]
-              )
-          }))
+      ? review.findings.filter((f) => f.anchorCommit === pr.headCommit).flatMap(inlineReviewDraft)
       : []
+  const queued = allFindings.filter((f) => f.reviewQueued)
 
   return (
     <div className="review">
@@ -628,9 +637,9 @@ export function ReviewDetail({
               key={`${pr.id}:${pr.headCommit}`}
               pr={pr}
               drafts={drafts}
-              selected={selectedDrafts}
-              setSelected={setSelectedDrafts}
-              busy={submittingReview}
+              queued={queued}
+              updateQueue={updateQueue}
+              busy={submittingReview || savingQueue}
               setBusy={setSubmittingReview}
               own={pr.author.toLowerCase() === myIdentity.toLowerCase()}
               onSubmitted={load}
@@ -881,9 +890,13 @@ export function ReviewDetail({
                       })
                       setTab('files')
                     }}
-                    queued={selectedDrafts.some((d) => d.findingId === f.id)}
-                    reviewBusy={submittingReview}
-                    onToggleReview={drafts.find(({ finding }) => finding.id === f.id)?.toggle}
+                    queued={!!f.reviewQueued}
+                    reviewBusy={submittingReview || savingQueue}
+                    onToggleReview={
+                      f.reviewQueued || drafts.some(({ finding }) => finding.id === f.id)
+                        ? () => void updateQueue([f.id], !f.reviewQueued)
+                        : undefined
+                    }
                     key={f.id}
                     finding={f}
                     model={defaultModel}
@@ -1322,17 +1335,17 @@ function inlineReviewDraft(f: Finding) {
 function GitHubReviewForm({
   pr,
   drafts,
-  selected,
-  setSelected,
+  queued,
+  updateQueue,
   busy,
   setBusy,
   own,
   onSubmitted
 }: {
   pr: PullRequest
-  drafts: { finding: Finding; draft: GitHubReviewDraft; toggle: () => void }[]
-  selected: GitHubReviewDraft[]
-  setSelected: (drafts: GitHubReviewDraft[]) => void
+  drafts: { finding: Finding; draft: GitHubReviewDraft }[]
+  queued: Finding[]
+  updateQueue: (ids: number[], queued: boolean) => Promise<void>
   busy: boolean
   setBusy: (busy: boolean) => void
   own: boolean
@@ -1362,13 +1375,8 @@ function GitHubReviewForm({
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
   const [warning, setWarning] = useState<string | null>(null)
-  const changed = selected.some(
-    (s) =>
-      !drafts.some(
-        ({ draft: d }) =>
-          d.findingId === s.findingId && d.path === s.path && d.line === s.line && d.body === s.body
-      )
-  )
+  const selected = drafts.filter((d) => d.finding.reviewQueued).map((d) => d.draft)
+  const unavailable = queued.filter((f) => !selected.some((d) => d.findingId === f.id))
   const additions = pending ? unstagedDrafts(selected, pending).length : selected.length
   const total = additions + (pending?.comments.length ?? 0)
   const count = `${total} ${pending ? '' : 'inline '}comment${total === 1 ? '' : 's'}`
@@ -1408,7 +1416,6 @@ function GitHubReviewForm({
     }
     setUrl(result.data.url)
     setWarning(result.data.warning)
-    setSelected([])
     setPending(null)
     setOpen(false)
     setEditedBody(null)
@@ -1426,9 +1433,13 @@ function GitHubReviewForm({
             setOpen(!open)
           }}
         >
-          {open ? 'Hide review' : 'Submit GitHub review…'}
+          {open
+            ? 'Hide review'
+            : queued.length
+              ? 'Continue GitHub review…'
+              : 'Submit GitHub review…'}
         </button>
-        {selected.length > 0 && <span className="muted small">{selected.length} queued</span>}
+        {queued.length > 0 && <span className="muted small">{queued.length} queued locally</span>}
         {url && (
           <a href={url} target="_blank" rel="noreferrer">
             View submitted review
@@ -1499,15 +1510,31 @@ function GitHubReviewForm({
             Select saved inline drafts to include. Unchecked drafts stay local. Post file-only
             comments individually.
           </span>
+          {drafts.length > 1 && selected.length < drafts.length && (
+            <div className="ado-panel-row">
+              <button
+                className="btn small-btn"
+                disabled={busy}
+                onClick={() =>
+                  void updateQueue(
+                    drafts.map((d) => d.finding.id),
+                    true
+                  )
+                }
+              >
+                Queue all ({drafts.length})
+              </button>
+            </div>
+          )}
           {drafts.length > 0 && (
             <div className="github-review-drafts">
-              {drafts.map(({ finding, draft, toggle }) => (
+              {drafts.map(({ finding, draft }) => (
                 <label key={finding.id}>
                   <input
                     type="checkbox"
                     disabled={busy}
-                    checked={selected.some((s) => s.findingId === finding.id)}
-                    onChange={toggle}
+                    checked={!!finding.reviewQueued}
+                    onChange={(e) => void updateQueue([finding.id], e.target.checked)}
                   />
                   <span>
                     <strong>
@@ -1522,14 +1549,18 @@ function GitHubReviewForm({
               ))}
             </div>
           )}
-          {changed && (
-            <div className="banner warn">
-              Selected drafts changed.{' '}
-              <button className="btn" disabled={busy} onClick={() => setSelected([])}>
-                Clear selection
+          {unavailable.map((f) => (
+            <div className="banner warn" key={f.id}>
+              {f.publicId} is queued but needs a valid draft and line in the latest diff.{' '}
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => void updateQueue([f.id], false)}
+              >
+                Remove from review
               </button>
             </div>
-          )}
+          ))}
           <div className="ado-panel-row">
             <select
               aria-label="GitHub review action"
@@ -1576,7 +1607,7 @@ function GitHubReviewForm({
                 !checked ||
                 (!!pending && !includePending) ||
                 (!!older && event === 'APPROVE') ||
-                changed ||
+                unavailable.length > 0 ||
                 pr.reviewStatus === 'reviewing' ||
                 (event !== 'APPROVE' && !summary.trim()) ||
                 (commentOnly && event !== 'COMMENT')

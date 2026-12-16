@@ -425,6 +425,9 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // An explicitly relocated comment can target a newer diff than the original finding.
   (db) => {
     db.exec(`ALTER TABLE findings ADD COLUMN anchor_commit TEXT`)
+  },
+  (db) => {
+    db.exec(`ALTER TABLE findings ADD COLUMN review_queued INTEGER NOT NULL DEFAULT 0`)
   }
 ]
 

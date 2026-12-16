@@ -46,7 +46,10 @@ Copilot selects the review backend, not a GitHub repository connection.
   **Submit GitHub review** lets you comment, approve or request changes.
   Choose **Add to review** on a saved inline draft to queue it locally, or
   tick it in the review form. **Remove from review** keeps the draft.
-  The selection lasts while you have that PR and commit open. The review
+  **Queue all** selects all eligible drafts. BotSpector remembers the queue
+  across restarts and new commits. **Continue GitHub review** reopens it.
+  If a queued comment no longer has a valid line, choose a new one or remove
+  it from the queue before submitting. The review
   summary updates with the number of selected comments until you edit it.
   If you already have a pending GitHub review, BotSpector shows its summary
   and comments. Tick **Submit this pending review** to publish them together

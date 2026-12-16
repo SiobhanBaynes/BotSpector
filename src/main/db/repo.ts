@@ -707,12 +707,13 @@ export function createReview(
     let reviewId: number
     if (existing) {
       reviewId = existing.id
-      // Drop this review's transient findings, but keep any that have a posted
+      // Drop this review's transient findings, but keep any that have a queued or posted
       // comment or OpenCode work session so their source finding, triage, and
       // resumable work survive the re-review.
       db.prepare(
         `DELETE FROM findings
          WHERE review_id = @reviewId
+           AND review_queued = 0
            AND id NOT IN (
              SELECT c.finding_id FROM comments c
              WHERE c.finding_id IN (SELECT id FROM findings WHERE review_id = @reviewId)
@@ -918,6 +919,7 @@ interface FindingRow {
   review_id: number
   source_commit: string | null
   anchor_commit: string | null
+  review_queued: number
   public_id: string
   bucket: string
   title: string
@@ -979,6 +981,7 @@ function mapFinding(row: FindingRow, comment: Comment | null): Finding {
     id: row.id,
     reviewId: row.review_id,
     anchorCommit: row.anchor_commit || row.source_commit || null,
+    reviewQueued: row.review_queued === 1,
     publicId: row.public_id,
     bucket: row.bucket as FindingBucket,
     title: row.title,
@@ -1176,7 +1179,13 @@ export function setFindingLine(findingId: number, head: string, line: number): v
 }
 
 export function setFindingStatus(findingId: number, status: FindingStatus): void {
-  getDb().prepare('UPDATE findings SET status = ? WHERE id = ?').run(status, findingId)
+  getDb()
+    .prepare(
+      `UPDATE findings SET status = @status,
+    review_queued = CASE WHEN @status IN ('dismissed','posted') THEN 0 ELSE review_queued END
+    WHERE id = @findingId`
+    )
+    .run({ status, findingId })
 }
 
 export function setFindingExplanation(findingId: number, explanation: string): void {
@@ -1220,6 +1229,22 @@ export function validateReviewDrafts(
     seen.add(findingId)
     return finding
   })
+}
+
+export function setReviewQueued(prId: number, ids: number[], queued: boolean): void {
+  const db = getDb()
+  const update = db.prepare(`UPDATE findings SET review_queued = @queued
+    WHERE id = @id AND review_id IN (SELECT id FROM reviews WHERE pr_id = @prId)
+      AND (@queued = 0 OR (status IN ('open','accepted') AND line > 0 AND file_path IS NOT NULL
+        AND COALESCE(anchor_commit,source_commit) = (SELECT head_commit FROM pull_requests WHERE id = @prId)
+        AND EXISTS (SELECT 1 FROM comments c WHERE c.finding_id = findings.id
+          AND c.status = 'draft' AND trim(c.draft_text) != '')))`)
+  db.transaction(() => {
+    for (const id of ids) {
+      if (!update.run({ id, prId, queued: Number(queued) }).changes)
+        throw new Error('This draft changed. Refresh the PR before updating the queue.')
+    }
+  })()
 }
 
 export function markReviewDraftsPosted(drafts: GitHubReviewDraft[]): void {

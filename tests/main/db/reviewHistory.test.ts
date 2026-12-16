@@ -19,6 +19,8 @@ import {
   markCommentPosted,
   markReviewDraftsPosted,
   setFindingLine,
+  setFindingStatus,
+  setReviewQueued,
   validateReviewDrafts,
   upsertComment,
   setReviewStatus,
@@ -103,6 +105,36 @@ describe('review history persistence', () => {
       'posted',
       'draft'
     ])
+  })
+
+  it('keeps queued drafts across a new head and re-review until removed, dismissed or posted', () => {
+    updatePullRequestHeadCommit(prId, 'first')
+    createReview(prId, 'model', [finding('F-001'), finding('F-002'), finding('F-003')], '', 'first')
+    const ids = getReviewForPr(prId)!.findings.map((f) => f.id)
+    for (const id of ids) upsertComment(id, `Draft ${id}`)
+    setReviewQueued(prId, ids, true)
+    updatePullRequestHeadCommit(prId, 'next')
+    createReview(prId, 'model', [], '', 'next')
+    const saved = getReviewForPr(prId)!.findings
+    expect(saved.map((f) => f.reviewQueued)).toEqual([true, true, true])
+    expect(saved[0].comment?.draftText).toBe(`Draft ${ids[0]}`)
+    setReviewQueued(prId, [ids[0]], false)
+    setFindingStatus(ids[1], 'dismissed')
+    setFindingLine(ids[2], 'next', 15)
+    markReviewDraftsPosted([
+      { findingId: ids[2], path: 'src/example.ts', line: 15, body: `Draft ${ids[2]}` }
+    ])
+    expect(getReviewForPr(prId)!.findings.map((f) => f.reviewQueued)).toEqual([false, false, false])
+  })
+
+  it('rejects invalid queue changes without partly selecting the drafts', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '', 'head')
+    const ids = getReviewForPr(prId)!.findings.map((f) => f.id)
+    upsertComment(ids[0], 'Saved')
+    expect(() => setReviewQueued(prId, ids, true)).toThrow('changed')
+    expect(() => setReviewQueued(prId + 1, [ids[0]], true)).toThrow('changed')
+    expect(getReviewForPr(prId)!.findings[0].reviewQueued).toBe(false)
   })
 
   it('anchors only missing lines at the current commit and preserves the saved draft', () => {

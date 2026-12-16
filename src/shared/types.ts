@@ -153,6 +153,7 @@ export interface Finding {
   id: number
   reviewId: number
   anchorCommit?: string | null
+  reviewQueued?: boolean
   publicId: string
   bucket: FindingBucket
   title: string
