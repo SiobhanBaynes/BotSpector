@@ -15,6 +15,16 @@ vi.mock('../../../src/main/db/db', () => ({
 import {
   applyContributions,
   createReview,
+  findingSourceCommit,
+  markCommentPosted,
+  markReviewDraftsPosted,
+  setFindingLine,
+  setFindingStatus,
+  setReviewQueued,
+  validateReviewDrafts,
+  upsertComment,
+  setReviewStatus,
+  updatePullRequestHeadCommit,
   getReviewForPr,
   listReviewSummaries,
   type NewFinding
@@ -74,6 +84,114 @@ describe('review history persistence', () => {
   afterEach(() => {
     database.close()
     state.database = null
+  })
+
+  it('checks the confirmed drafts and preserves only submitted comments before thread lookup', () => {
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '', 'head')
+    const [first, second] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'First')
+    upsertComment(second.id, 'Second')
+    const draft = { findingId: first.id, path: 'src/example.ts', line: 12, body: 'First' }
+    expect(() => validateReviewDrafts(prId, 'head', [draft, draft])).toThrow('changed')
+    expect(() => validateReviewDrafts(prId, 'head', [{ ...draft, body: 'Edited' }])).toThrow(
+      'changed'
+    )
+    expect(() => validateReviewDrafts(prId + 1, 'head', [draft])).toThrow('changed')
+    expect(() => validateReviewDrafts(prId, 'new', [draft])).toThrow('older commit')
+    expect(validateReviewDrafts(prId, 'head', [draft])).toHaveLength(1)
+    markReviewDraftsPosted([draft])
+    expect(() => validateReviewDrafts(prId, 'head', [draft])).toThrow('changed')
+    expect(getReviewForPr(prId)?.findings.map((f) => f.comment?.status)).toEqual([
+      'posted',
+      'draft'
+    ])
+  })
+
+  it('keeps queued drafts across a new head and re-review until removed, dismissed or posted', () => {
+    updatePullRequestHeadCommit(prId, 'first')
+    createReview(prId, 'model', [finding('F-001'), finding('F-002'), finding('F-003')], '', 'first')
+    const ids = getReviewForPr(prId)!.findings.map((f) => f.id)
+    for (const id of ids) upsertComment(id, `Draft ${id}`)
+    setReviewQueued(prId, ids, true)
+    updatePullRequestHeadCommit(prId, 'next')
+    createReview(prId, 'model', [], '', 'next')
+    const saved = getReviewForPr(prId)!.findings
+    expect(saved.map((f) => f.reviewQueued)).toEqual([true, true, true])
+    expect(saved[0].comment?.draftText).toBe(`Draft ${ids[0]}`)
+    setReviewQueued(prId, [ids[0]], false)
+    setFindingStatus(ids[1], 'dismissed')
+    setFindingLine(ids[2], 'next', 15)
+    markReviewDraftsPosted([
+      { findingId: ids[2], path: 'src/example.ts', line: 15, body: `Draft ${ids[2]}` }
+    ])
+    expect(getReviewForPr(prId)!.findings.map((f) => f.reviewQueued)).toEqual([false, false, false])
+  })
+
+  it('rejects invalid queue changes without partly selecting the drafts', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '', 'head')
+    const ids = getReviewForPr(prId)!.findings.map((f) => f.id)
+    upsertComment(ids[0], 'Saved')
+    expect(() => setReviewQueued(prId, ids, true)).toThrow('changed')
+    expect(() => setReviewQueued(prId + 1, [ids[0]], true)).toThrow('changed')
+    expect(getReviewForPr(prId)!.findings[0].reviewQueued).toBe(false)
+  })
+
+  it('anchors only missing lines at the current commit and preserves the saved draft', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(
+      prId,
+      'model',
+      ['F-001', 'F-002', 'F-003'].map((id) => ({ ...finding(id), line: null })),
+      '',
+      'head'
+    )
+    const [first, second, third] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'Keep this')
+    setFindingLine(first.id, 'head', 17)
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      line: 17,
+      comment: { draftText: 'Keep this' }
+    })
+    expect(() => setFindingLine(first.id, 'head', 18)).toThrow('changed')
+    upsertComment(second.id, 'Already posted')
+    markCommentPosted(second.id, 123)
+    expect(() => setFindingLine(second.id, 'head', 17)).toThrow('changed')
+    updatePullRequestHeadCommit(prId, 'new')
+    expect(() => setFindingLine(third.id, 'head', 17)).toThrow('changed')
+  })
+
+  it.each([null, 12])(
+    'relocates a retained draft from line %s after another model reviews a newer commit',
+    (oldLine) => {
+      createReview(prId, 'first', [{ ...finding('F-001'), line: oldLine }], '', 'old')
+      const { id } = getReviewForPr(prId)!.findings[0]
+      upsertComment(id, 'Keep my draft')
+      updatePullRequestHeadCommit(prId, 'latest')
+      createReview(prId, 'second', [], '', 'latest')
+      expect(getReviewForPr(prId)?.findings[0].anchorCommit).toBe('old')
+      setFindingLine(id, 'latest', 42)
+      expect(findingSourceCommit(id)).toBe('old')
+      const drafts = [{ findingId: id, path: 'src/example.ts', line: 42, body: 'Keep my draft' }]
+      expect(validateReviewDrafts(prId, 'latest', drafts)).toMatchObject([
+        { anchorCommit: 'latest', line: 42, comment: { status: 'draft' } }
+      ])
+      markCommentPosted(id, 77)
+      updatePullRequestHeadCommit(prId, 'next')
+      expect(() => setFindingLine(id, 'next', 50)).toThrow('changed')
+    }
+  )
+
+  it('keeps the original finding anchor when signing off or reviewing a newer commit', () => {
+    createReview(prId, 'model', [finding('F-001')], '', 'first')
+    const id = getReviewForPr(prId)!.findings[0].id
+    updatePullRequestHeadCommit(prId, 'second')
+    setReviewStatus(prId, 'reviewed')
+    expect(findingSourceCommit(id)).toBe('first')
+    upsertComment(id, 'Please check this change')
+    markCommentPosted(id, 77)
+    createReview(prId, 'model', [], '', 'second')
+    expect(findingSourceCommit(id)).toBe('first')
   })
 
   it('stores the exact settings and findings for a completed pass', () => {

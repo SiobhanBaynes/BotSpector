@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PullRequest, ReviewStatus } from '../../../shared/types'
 
 interface Props {
+  github: boolean
   onOpen: (prId: number) => void
   myIdentity: string
 }
@@ -122,7 +123,7 @@ function byUnreviewedThenOldest(a: PullRequest, b: PullRequest): number {
   return byOldest(a, b)
 }
 
-export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
+export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
   const [prs, setPrs] = useState<PullRequest[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -217,7 +218,10 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
 
   // Build the review queue: PRs needing re-review first, then in-progress, then
   // oldest first; our own PRs are pulled out into their own section.
-  const visible = prs.filter((pr) => matchesFilters(pr, filters, myIdentity))
+  const enabledFilters = github
+    ? { ...filters, approved1: false, approved2: false, openComments: false }
+    : filters
+  const visible = prs.filter((pr) => matchesFilters(pr, enabledFilters, myIdentity))
   // Declined PRs are parked in their own (collapsible) section and kept out of
   // every actionable queue below.
   const declined = visible.filter((pr) => isDeclined(pr)).sort(byOldest)
@@ -293,21 +297,23 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
             ]}
           />
         )}
-        <FilterDropdown
-          label="Approvals"
-          items={[
-            {
-              label: '1+ approval',
-              active: filters.approved1,
-              onToggle: () => toggleFilter('approved1')
-            },
-            {
-              label: '2+ approvals',
-              active: filters.approved2,
-              onToggle: () => toggleFilter('approved2')
-            }
-          ]}
-        />
+        {!github && (
+          <FilterDropdown
+            label="Approvals"
+            items={[
+              {
+                label: '1+ approval',
+                active: filters.approved1,
+                onToggle: () => toggleFilter('approved1')
+              },
+              {
+                label: '2+ approvals',
+                active: filters.approved2,
+                onToggle: () => toggleFilter('approved2')
+              }
+            ]}
+          />
+        )}
         <FilterDropdown
           label="Status"
           items={[
@@ -316,21 +322,29 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
               active: filters.excludeDrafts,
               onToggle: () => toggleFilter('excludeDrafts')
             },
-            {
-              label: 'Open comments',
-              active: filters.openComments,
-              onToggle: () => toggleFilter('openComments')
-            }
+            ...(github
+              ? []
+              : [
+                  {
+                    label: 'Open comments',
+                    active: filters.openComments,
+                    onToggle: () => toggleFilter('openComments')
+                  }
+                ])
           ]}
         />
         <FilterDropdown
           label="Show"
           items={[
-            {
-              label: `Approved${approvedByMe.length ? ` (${approvedByMe.length})` : ''}`,
-              active: filters.showApproved,
-              onToggle: () => toggleFilter('showApproved')
-            },
+            ...(github
+              ? []
+              : [
+                  {
+                    label: `Approved${approvedByMe.length ? ` (${approvedByMe.length})` : ''}`,
+                    active: filters.showApproved,
+                    onToggle: () => toggleFilter('showApproved')
+                  }
+                ]),
             {
               label: `Declined${declined.length ? ` (${declined.length})` : ''}`,
               active: filters.showDeclined,
@@ -357,6 +371,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
 
       {readyForReReview.length > 0 && (
         <PrSection
+          github={github}
           title="Ready for re-review"
           hint="Changed and the author has addressed your comments"
           prs={readyForReReview}
@@ -367,6 +382,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {reviewStale.length > 0 && (
         <PrSection
+          github={github}
           title="Review stale"
           hint="AI reviewed, but new commits landed before you triaged it"
           prs={reviewStale}
@@ -377,6 +393,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {reviewPending.length > 0 && (
         <PrSection
+          github={github}
           title="Review pending"
           hint="AI reviewed — awaiting your triage"
           prs={reviewPending}
@@ -387,6 +404,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {changedSinceReview.length > 0 && (
         <PrSection
+          github={github}
           title="Changed since review"
           hint="Changed, but still waiting on your comments to be addressed"
           prs={changedSinceReview}
@@ -397,6 +415,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {inProgress.length > 0 && (
         <PrSection
+          github={github}
           title="In progress"
           hint="Triage started"
           prs={inProgress}
@@ -407,6 +426,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {queue.length > 0 && (
         <PrSection
+          github={github}
           title="Review queue"
           hint="Oldest first"
           prs={queue}
@@ -417,6 +437,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {mine.length > 0 && (
         <PrSection
+          github={github}
           title="Your pull requests"
           hint="Raised by you"
           prs={mine}
@@ -427,6 +448,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {filters.showApproved && approvedByMe.length > 0 && (
         <PrSection
+          github={github}
           title="Approved by you"
           hint="You've already approved these in Azure DevOps"
           prs={approvedByMe}
@@ -437,6 +459,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
       )}
       {filters.showDeclined && declined.length > 0 && (
         <PrSection
+          github={github}
           title="Declined"
           hint="You chose not to review these"
           prs={declined}
@@ -450,6 +473,7 @@ export function PrList({ onOpen, myIdentity }: Props): JSX.Element {
 }
 
 function PrSection({
+  github,
   title,
   hint,
   prs,
@@ -457,6 +481,7 @@ function PrSection({
   onOpen,
   onStatus
 }: {
+  github: boolean
   title: string
   hint?: string
   prs: PullRequest[]
@@ -478,7 +503,7 @@ function PrSection({
           <col className="col-title" />
           <col className="col-author" />
           <col className="col-branch" />
-          <col className="col-ado" />
+          {!github && <col className="col-ado" />}
           <col className="col-review" />
           <col className="col-actions" />
         </colgroup>
@@ -488,7 +513,7 @@ function PrSection({
             <th>Title</th>
             <th>Author</th>
             <th className="cell-branch">Branch</th>
-            <th className="cell-ado">Azure DevOps</th>
+            {!github && <th className="cell-ado">Azure DevOps</th>}
             <th>Review</th>
             <th></th>
           </tr>
@@ -506,17 +531,19 @@ function PrSection({
               <td className="mono small cell-branch">
                 {pr.sourceBranch} → {pr.targetBranch}
               </td>
-              <td className="small ado-activity cell-ado">
-                <span className="ado-stat" title="Unresolved / total comment threads">
-                  💬 {pr.unresolvedCommentCount} / {pr.commentCount}
-                </span>
-                <span
-                  className="ado-stat"
-                  title={`${pr.approvals} approved of ${pr.reviewerCount} who voted`}
-                >
-                  ✅ {pr.approvals}
-                </span>
-              </td>
+              {!github && (
+                <td className="small ado-activity cell-ado">
+                  <span className="ado-stat" title="Unresolved / total comment threads">
+                    💬 {pr.unresolvedCommentCount} / {pr.commentCount}
+                  </span>
+                  <span
+                    className="ado-stat"
+                    title={`${pr.approvals} approved of ${pr.reviewerCount} who voted`}
+                  >
+                    ✅ {pr.approvals}
+                  </span>
+                </td>
+              )}
               <td>
                 <div className="review-cell">
                   <ReviewBadge pr={pr} />

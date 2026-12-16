@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
-import type { AdoCommentThread, CodeSnippet } from '../../../shared/types'
+import type { PrCommentThread, PrThreadId, CodeSnippet } from '../../../shared/types'
 import { Markdown } from '../components/Markdown'
 
 interface Props {
+  github: boolean
   prId: number
   model: string
   /** Open (and scroll to) a file/line in the Files tab. */
   onOpenInFiles?: (path: string, line: number | null) => void
-  /** Called after a finding is created from an ADO comment, so the review reloads. */
-  onFindingCreated?: () => void
+  onReviewChanged?: () => void
 }
 
 // Map Azure DevOps thread status values to a friendly label.
@@ -47,30 +47,31 @@ function statusClass(status: string | null): string {
   }
 }
 
-/** Shows the Azure DevOps comment threads on a PR (including ones raised by
- *  other reviewers), each with Explain / View code / Show in Files / Reply. */
-export function AdoCommentsTab({
+export function CommentsTab({
+  github,
   prId,
   model,
   onOpenInFiles,
-  onFindingCreated
+  onReviewChanged
 }: Props): JSX.Element {
-  const [threads, setThreads] = useState<AdoCommentThread[]>([])
+  const [threads, setThreads] = useState<PrCommentThread[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [explanations, setExplanations] = useState<Record<number, string>>({})
-  const [busy, setBusy] = useState<Record<number, string | null>>({})
-  const [code, setCode] = useState<Record<number, CodeSnippet | null>>({})
-  const [showCode, setShowCode] = useState<Record<number, boolean>>({})
-  const [replyText, setReplyText] = useState<Record<number, string>>({})
-  const [createdFindingId, setCreatedFindingId] = useState<Record<number, string>>({})
+  const [explanations, setExplanations] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState<Record<string, string | null>>({})
+  const [code, setCode] = useState<Record<string, CodeSnippet | null>>({})
+  const [showCode, setShowCode] = useState<Record<string, boolean>>({})
+  const [replyText, setReplyText] = useState<Record<string, string>>({})
+  const [createdFindingId, setCreatedFindingId] = useState<Record<string, string>>({})
+  const [revision, setRevision] = useState(0)
+  const posting = Object.values(busy).some((action) => action === 'reply' || action === 'status')
 
   useEffect(() => {
     let cancelled = false
     async function load(): Promise<void> {
       setLoading(true)
       setError(null)
-      const res = await window.api.getAdoComments(prId)
+      const res = await window.api.getPrComments(prId)
       if (cancelled) return
       setLoading(false)
       if (res.ok) setThreads(res.data)
@@ -80,20 +81,20 @@ export function AdoCommentsTab({
     return () => {
       cancelled = true
     }
-  }, [prId])
+  }, [prId, revision])
 
-  function setThreadBusy(id: number, key: string | null): void {
+  function setThreadBusy(id: PrThreadId, key: string | null): void {
     setBusy((b) => ({ ...b, [id]: key }))
   }
 
-  async function explain(thread: AdoCommentThread): Promise<void> {
+  async function explain(thread: PrCommentThread): Promise<void> {
     setThreadBusy(thread.id, 'explain')
     setError(null)
     const commentText = thread.comments.map((c) => `${c.author}: ${c.content}`).join('\n\n')
-    const res = await window.api.explainAdoComment(
+    const res = await window.api.explainPrComment(
       prId,
-      thread.filePath,
-      thread.line,
+      thread.outdated ? null : thread.filePath,
+      thread.outdated || thread.leftSide ? null : thread.line,
       commentText,
       model
     )
@@ -102,7 +103,7 @@ export function AdoCommentsTab({
     else setError(res.error)
   }
 
-  async function viewCode(thread: AdoCommentThread): Promise<void> {
+  async function viewCode(thread: PrCommentThread): Promise<void> {
     if (!thread.filePath) return
     if (showCode[thread.id]) {
       setShowCode((s) => ({ ...s, [thread.id]: false }))
@@ -122,35 +123,68 @@ export function AdoCommentsTab({
     } else setError(res.error)
   }
 
-  async function reply(thread: AdoCommentThread): Promise<void> {
+  async function reply(thread: PrCommentThread): Promise<void> {
     const text = (replyText[thread.id] ?? '').trim()
-    if (!text) return
+    if (!text || posting) return
     setThreadBusy(thread.id, 'reply')
     setError(null)
-    const res = await window.api.replyToAdoComment(prId, thread.id, text)
+    const res = await window.api.replyToPrComment(prId, thread.id, text)
     setThreadBusy(thread.id, null)
     if (res.ok) {
       setThreads(res.data)
+      setExplanations((x) => ({ ...x, [thread.id]: '' }))
       setReplyText((r) => ({ ...r, [thread.id]: '' }))
+      if (github) onReviewChanged?.()
     } else setError(res.error)
   }
 
-  async function createFinding(thread: AdoCommentThread): Promise<void> {
+  async function toggleResolved(thread: PrCommentThread): Promise<void> {
+    const status = thread.status === 'fixed' ? 'active' : 'fixed'
+    setThreadBusy(thread.id, 'status')
+    setError(null)
+    const result = await window.api.setGitHubThreadStatus(prId, thread.id, status)
+    setThreadBusy(thread.id, null)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setThreads((items) => items.map((item) => (item.id === thread.id ? { ...item, status } : item)))
+    onReviewChanged?.()
+  }
+
+  async function createFinding(thread: PrCommentThread): Promise<void> {
     setThreadBusy(thread.id, 'finding')
     setError(null)
-    const res = await window.api.createFindingFromAdoComment(prId, thread.id, model)
+    const res = await window.api.createFindingFromPrComment(prId, thread.id, model)
     setThreadBusy(thread.id, null)
     if (res.ok) {
       setCreatedFindingId((m) => ({ ...m, [thread.id]: res.data.publicId }))
-      onFindingCreated?.()
+      onReviewChanged?.()
     } else setError(res.error)
   }
 
   return (
     <div className="ado-comments-tab">
+      {github && (
+        <div className="row">
+          <button
+            className="btn"
+            disabled={loading || posting}
+            onClick={() => {
+              setCode({})
+              setShowCode({})
+              setExplanations({})
+              setRevision((value) => value + 1)
+            }}
+          >
+            Refresh comments
+          </button>
+          <span className="muted small">Posting requires Pull requests: Read and write.</span>
+        </div>
+      )}
       {loading && (
         <div className="banner info reviewing-banner">
-          <span className="spinner" /> Loading Azure DevOps comments…
+          <span className="spinner" /> Loading {github ? 'GitHub' : 'Azure DevOps'} comments…
         </div>
       )}
       {error && <div className="banner err">{error}</div>}
@@ -159,21 +193,39 @@ export function AdoCommentsTab({
       )}
 
       {threads.map((t) => {
+        const general = github && !t.filePath
+        const review = typeof t.id === 'string' && t.id.startsWith('review:')
         const tBusy = busy[t.id] ?? null
         const snippet = code[t.id]
         return (
           <div key={t.id} className="ado-thread">
             <div className="ado-thread-head">
-              <span className={`thread-pill ${statusClass(t.status)}`}>
-                {statusLabel(t.status)}
-              </span>
+              {(!github || t.status) && (
+                <span className={`thread-pill ${statusClass(t.status)}`}>
+                  {statusLabel(t.status)}
+                </span>
+              )}
               {t.filePath ? (
                 <span className="ado-thread-loc mono small">
                   {t.filePath}
                   {t.line ? `:${t.line}` : ''}
+                  {t.leftSide && ' (original)'}
+                  {t.outdated && ' (outdated)'}
                 </span>
               ) : (
-                <span className="muted small">General comment</span>
+                <span className="muted small">{review ? 'Review summary' : 'General comment'}</span>
+              )}
+              {github && t.filePath && t.status && (
+                <>
+                  <span className="spacer" />
+                  <button
+                    className="btn small-btn"
+                    disabled={loading || posting || tBusy !== null}
+                    onClick={() => void toggleResolved(t)}
+                  >
+                    {tBusy === 'status' ? 'Updating…' : t.status === 'fixed' ? 'Reopen' : 'Resolve'}
+                  </button>
+                </>
               )}
             </div>
 
@@ -210,7 +262,9 @@ export function AdoCommentsTab({
                 </pre>
                 {!snippet.isDiff && (
                   <div className="muted small">
-                    This file is unchanged in the PR — showing current content.
+                    {github
+                      ? 'Showing PR head content.'
+                      : 'This file is unchanged in the PR — showing current content.'}
                   </div>
                 )}
               </>
@@ -230,7 +284,11 @@ export function AdoCommentsTab({
                 className="comment-editor"
                 value={replyText[t.id] ?? ''}
                 onChange={(e) => setReplyText((r) => ({ ...r, [t.id]: e.target.value }))}
-                placeholder="Write a reply…"
+                placeholder={
+                  general
+                    ? 'Write a new comment on the PR (not a threaded reply)…'
+                    : 'Write a reply…'
+                }
                 rows={2}
                 disabled={tBusy !== null}
               />
@@ -238,7 +296,7 @@ export function AdoCommentsTab({
                 <button className="btn" onClick={() => void explain(t)} disabled={tBusy !== null}>
                   {tBusy === 'explain' ? '…' : 'Explain this comment'}
                 </button>
-                {t.filePath && (
+                {t.filePath && !t.outdated && !t.leftSide && (
                   <button
                     className="btn"
                     onClick={() => void viewCode(t)}
@@ -247,10 +305,10 @@ export function AdoCommentsTab({
                     {tBusy === 'code' ? '…' : showCode[t.id] ? 'Hide code' : 'View code'}
                   </button>
                 )}
-                {t.filePath && onOpenInFiles && (
+                {t.filePath && !t.outdated && onOpenInFiles && (
                   <button
                     className="btn"
-                    onClick={() => onOpenInFiles(t.filePath as string, t.line)}
+                    onClick={() => onOpenInFiles(t.filePath as string, t.leftSide ? null : t.line)}
                   >
                     Show in Files
                   </button>
@@ -273,9 +331,9 @@ export function AdoCommentsTab({
                 <button
                   className="btn primary"
                   onClick={() => void reply(t)}
-                  disabled={tBusy !== null || !(replyText[t.id] ?? '').trim()}
+                  disabled={posting || loading || tBusy !== null || !(replyText[t.id] ?? '').trim()}
                 >
-                  {tBusy === 'reply' ? 'Posting…' : 'Reply'}
+                  {tBusy === 'reply' ? 'Posting…' : general ? 'Post PR comment' : 'Reply'}
                 </button>
               </div>
             </div>

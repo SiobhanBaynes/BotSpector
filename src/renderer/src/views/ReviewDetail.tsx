@@ -3,6 +3,9 @@ import type {
   CopilotModel,
   Finding,
   FindingStatus,
+  GitHubReviewDraft,
+  GitHubReviewEvent,
+  PendingGitHubReview,
   OpenCodeHandoff,
   PostedComment,
   PrAdoDetails,
@@ -14,14 +17,16 @@ import type {
   ReviewSummary,
   Skill
 } from '../../../shared/types'
-import { FINDING_BUCKETS } from '../../../shared/types'
+import { FINDING_BUCKETS, needsFindingLine, unstagedDrafts } from '../../../shared/types'
 import { FindingCard } from '../components/FindingCard'
 import { Markdown } from '../components/Markdown'
 import { FilesTab, type FileRequest } from './FilesTab'
 import { ChatTab } from './ChatTab'
-import { AdoCommentsTab } from './AdoCommentsTab'
+import { CommentsTab } from './CommentsTab'
 
 interface Props {
+  github: boolean
+  myIdentity: string
   prId: number
   defaultModel: string
   localCheckoutConfigured: boolean
@@ -38,6 +43,8 @@ type StatusFilter = 'all' | FindingStatus
 type Tab = 'review' | 'files' | 'comments' | 'chat'
 
 export function ReviewDetail({
+  github,
+  myIdentity,
   prId,
   defaultModel,
   localCheckoutConfigured,
@@ -66,6 +73,7 @@ export function ReviewDetail({
   })
   const [reviewing, setReviewing] = useState(false)
   const [refreshingPr, setRefreshingPr] = useState(false)
+  const [filesRevision, setFilesRevision] = useState(0)
   const [progress, setProgress] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [explanation, setExplanation] = useState<string | null>(null)
@@ -73,7 +81,16 @@ export function ReviewDetail({
   const [explainProgress, setExplainProgress] = useState('')
   const [filter, setFilter] = useState<StatusFilter>('all')
   const [tab, setTab] = useState<Tab>('review')
+  const [savingQueue, setSavingQueue] = useState(false)
+  const [submittingReview, setSubmittingReview] = useState(false)
+  const [locationChecks, setLocationChecks] = useState<
+    Record<number, { head: string; error?: string }>
+  >({})
+  const [locating, setLocating] = useState(false)
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
+  useEffect(() => {
+    if (tab !== 'files') setFileRequest(null)
+  }, [tab])
   const [pinnedChange, setPinnedChange] = useState<PinnedChange | null>(null)
   const [openCodeHandoffs, setOpenCodeHandoffs] = useState<OpenCodeHandoff[]>([])
   const [chatHistoryRefreshNonce, setChatHistoryRefreshNonce] = useState(0)
@@ -170,6 +187,22 @@ export function ReviewDetail({
     }
   }, [prId])
 
+  async function pickLine(line: number | null): Promise<void> {
+    const finding = fileRequest?.finding
+    if (!finding || !pr) return
+    setError(null)
+    if (line != null) {
+      const result = await window.api.locateFindingLine(finding.id, line, pr.headCommit)
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
+      await load()
+    }
+    setTab('review')
+    setFindingFocus((current) => ({ id: finding.id, nonce: (current?.nonce ?? 0) + 1 }))
+  }
+
   useEffect(() => {
     void load()
   }, [load])
@@ -199,6 +232,7 @@ export function ReviewDetail({
   // Fetch live Azure DevOps state (status, draft, reviewer votes) separately so
   // its network latency doesn't hold up the main review load.
   useEffect(() => {
+    if (github) return
     let active = true
     void window.api.getAdoDetails(prId).then((res) => {
       if (active && res.ok) setAdoDetails(res.data)
@@ -206,7 +240,7 @@ export function ReviewDetail({
     return () => {
       active = false
     }
-  }, [prId])
+  }, [prId, github])
 
   useEffect(() => {
     const unsub = window.api.onReviewProgress((p) => {
@@ -325,13 +359,16 @@ export function ReviewDetail({
     setError(null)
     const [prRes, adoRes] = await Promise.all([
       window.api.refreshPullRequest(prId),
-      window.api.getAdoDetails(prId)
+      github ? null : window.api.getAdoDetails(prId)
     ])
     setRefreshingPr(false)
     if (prRes.ok) {
-      if (prRes.data) setPr(prRes.data)
+      if (prRes.data) {
+        setPr(prRes.data)
+        if (github) setFilesRevision((revision) => revision + 1)
+      }
     } else setError(prRes.error)
-    if (adoRes.ok) setAdoDetails(adoRes.data)
+    if (adoRes?.ok) setAdoDetails(adoRes.data)
   }
 
   async function explainPr(): Promise<void> {
@@ -415,6 +452,82 @@ export function ReviewDetail({
   // Reflect an in-progress review even after remounting: the local flag is lost
   // on navigation, but the PR's persisted status tells us it's still running.
   const isReviewing = reviewing || pr?.reviewStatus === 'reviewing'
+  useEffect(() => {
+    if (
+      locating ||
+      isReviewing ||
+      pr?.status !== 'active' ||
+      !pr.headCommit ||
+      review?.prId !== prId
+    )
+      return
+    const head = pr.headCommit
+    const pending = review.findings.filter(
+      (f) => needsFindingLine(f, head) && locationChecks[f.id]?.head !== head
+    )
+    if (!pending.length) return
+    setLocating(true)
+    async function locate(): Promise<void> {
+      try {
+        const result = await window.api.locateFindingLines(prId, head)
+        const checks: typeof locationChecks = {}
+        for (const { id } of pending)
+          checks[id] = { head, error: result.ok ? undefined : result.error }
+        if (result.ok) {
+          const locations = new Map(result.data.map((item) => [item.id, item]))
+          for (const { id, error } of result.data) checks[id] = { head, error }
+          setReview((current) => {
+            if (current?.prId !== prId) return current
+            return {
+              ...current,
+              findings: current.findings.map((f) => {
+                const line = locations.get(f.id)?.line
+                return line && needsFindingLine(f, head) ? { ...f, line, anchorCommit: head } : f
+              })
+            }
+          })
+        }
+        setLocationChecks((current) => ({ ...current, ...checks }))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        setLocationChecks((current) => ({
+          ...current,
+          ...Object.fromEntries(pending.map((f) => [f.id, { head, error: message }]))
+        }))
+      } finally {
+        setLocating(false)
+      }
+    }
+    void locate()
+  }, [isReviewing, locating, locationChecks, pr, prId, review])
+  async function updateQueue(ids: number[], queued: boolean): Promise<void> {
+    setSavingQueue(true)
+    setError(null)
+    try {
+      const result = await window.api.setReviewQueued(prId, ids, queued)
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
+      setReview((current) =>
+        current?.prId === prId
+          ? {
+              ...current,
+              findings: current.findings.map((f) =>
+                ids.includes(f.id) ? { ...f, reviewQueued: queued } : f
+              )
+            }
+          : current
+      )
+    } finally {
+      setSavingQueue(false)
+    }
+  }
+  const drafts =
+    github && pr?.status === 'active' && review?.prId === pr.id
+      ? review.findings.filter((f) => f.anchorCommit === pr.headCommit).flatMap(inlineReviewDraft)
+      : []
+  const queued = allFindings.filter((f) => f.reviewQueued)
 
   return (
     <div className="review">
@@ -426,7 +539,11 @@ export function ReviewDetail({
           className="btn"
           onClick={() => void refreshPr()}
           disabled={refreshingPr}
-          title="Reload this PR from Azure DevOps (title, description, votes, draft, head commit)"
+          title={
+            github
+              ? 'Reload this PR from GitHub'
+              : 'Reload this PR from Azure DevOps (title, description, votes, draft, head commit)'
+          }
         >
           {refreshingPr ? (
             <>
@@ -511,10 +628,23 @@ export function ReviewDetail({
           <div className="pr-meta muted small">
             {pr.author} · {pr.sourceBranch} → {pr.targetBranch} ·{' '}
             <a href={pr.url} target="_blank" rel="noreferrer">
-              Open in Azure DevOps
+              Open in {github ? 'GitHub' : 'Azure DevOps'}
             </a>
           </div>
 
+          {github && pr.status === 'active' && (
+            <GitHubReviewForm
+              key={`${pr.id}:${pr.headCommit}`}
+              pr={pr}
+              drafts={drafts}
+              queued={queued}
+              updateQueue={updateQueue}
+              busy={submittingReview || savingQueue}
+              setBusy={setSubmittingReview}
+              own={pr.author.toLowerCase() === myIdentity.toLowerCase()}
+              onSubmitted={load}
+            />
+          )}
           {adoDetails && (
             <div className="ado-panel">
               <div className="ado-panel-row">
@@ -634,27 +764,33 @@ export function ReviewDetail({
       {error && <div className="banner err">{error}</div>}
 
       {/* Files tab stays mounted so it prefetches diffs in the background. */}
-      <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
-        <FilesTab
-          prId={prId}
-          model={defaultModel}
-          request={fileRequest}
-          onChatAbout={chatAboutChange}
-        />
-      </div>
+      {pr && (
+        <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
+          <FilesTab
+            key={`${prId}:${pr.headCommit}:${filesRevision}`}
+            onPickLine={pickLine}
+            prId={prId}
+            model={defaultModel}
+            request={fileRequest}
+            onChatAbout={chatAboutChange}
+          />
+        </div>
+      )}
 
       {tab === 'comments' && (
-        <AdoCommentsTab
+        <CommentsTab
+          github={github}
           prId={prId}
           model={defaultModel}
           onOpenInFiles={openInFiles}
-          onFindingCreated={load}
+          onReviewChanged={load}
         />
       )}
 
       {/* Chat tab stays mounted so its conversation survives tab switches. */}
       <div style={{ display: tab === 'chat' ? 'block' : 'none' }}>
         <ChatTab
+          github={github}
           prId={prId}
           model={defaultModel}
           localCheckoutConfigured={localCheckoutConfigured}
@@ -737,6 +873,30 @@ export function ReviewDetail({
                 </h2>
                 {items.map((f) => (
                   <FindingCard
+                    github={github}
+                    locating={
+                      locating &&
+                      needsFindingLine(f, pr?.headCommit ?? '') &&
+                      locationChecks[f.id]?.head !== pr?.headCommit
+                    }
+                    locationError={locationChecks[f.id]?.error}
+                    onPickLine={({ id, publicId, filePath }) => {
+                      if (!filePath) return
+                      setFileRequest({
+                        path: filePath,
+                        line: null,
+                        nonce: Date.now(),
+                        finding: { id, publicId }
+                      })
+                      setTab('files')
+                    }}
+                    queued={!!f.reviewQueued}
+                    reviewBusy={submittingReview || savingQueue}
+                    onToggleReview={
+                      f.reviewQueued || drafts.some(({ finding }) => finding.id === f.id)
+                        ? () => void updateQueue([f.id], !f.reviewQueued)
+                        : undefined
+                    }
                     key={f.id}
                     finding={f}
                     model={defaultModel}
@@ -748,7 +908,7 @@ export function ReviewDetail({
                     }
                     onOpenCodeChanged={updateOpenCodeHandoff}
                     focusNonce={findingFocus?.id === f.id ? findingFocus.nonce : undefined}
-                    currentHeadCommit={pr?.headCommit}
+                    currentHeadCommit={pr?.headCommit ?? ''}
                   />
                 ))}
               </section>
@@ -1153,6 +1313,316 @@ function threadStateClass(status: string | null): string {
   }
 }
 
+function inlineReviewDraft(f: Finding) {
+  if (
+    f.status === 'dismissed' ||
+    f.status === 'posted' ||
+    f.comment?.status !== 'draft' ||
+    !f.filePath ||
+    !f.line ||
+    !f.comment.draftText.trim()
+  )
+    return []
+  const draft = {
+    findingId: f.id,
+    path: f.filePath.replace(/^\/+/, ''),
+    line: f.line,
+    body: f.comment.draftText.trim()
+  }
+  return [{ finding: f, draft }]
+}
+
+function GitHubReviewForm({
+  pr,
+  drafts,
+  queued,
+  updateQueue,
+  busy,
+  setBusy,
+  own,
+  onSubmitted
+}: {
+  pr: PullRequest
+  drafts: { finding: Finding; draft: GitHubReviewDraft }[]
+  queued: Finding[]
+  updateQueue: (ids: number[], queued: boolean) => Promise<void>
+  busy: boolean
+  setBusy: (busy: boolean) => void
+  own: boolean
+  onSubmitted: () => void
+}): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [event, setEvent] = useState<GitHubReviewEvent>('COMMENT')
+  const [editedBody, setEditedBody] = useState<string | null>(null)
+  const [pending, setPending] = useState<PendingGitHubReview | null>(null)
+  const [includePending, setIncludePending] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [checked, setChecked] = useState(false)
+  async function checkPending(): Promise<void> {
+    setChecking(true)
+    setChecked(false)
+    setIncludePending(false)
+    setError('')
+    const result = await window.api.pendingGitHubReview(pr.id)
+    setChecking(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setPending(result.data)
+    setChecked(true)
+  }
+  const [error, setError] = useState('')
+  const [url, setUrl] = useState('')
+  const [warning, setWarning] = useState<string | null>(null)
+  const selected = drafts.filter((d) => d.finding.reviewQueued).map((d) => d.draft)
+  const unavailable = queued.filter((f) => !selected.some((d) => d.findingId === f.id))
+  const additions = pending ? unstagedDrafts(selected, pending).length : selected.length
+  const total = additions + (pending?.comments.length ?? 0)
+  const count = `${total} ${pending ? '' : 'inline '}comment${total === 1 ? '' : 's'}`
+  const body =
+    editedBody ?? (total && !pending?.body ? `I've left ${count} for you to review.` : '')
+  const summary = [pending?.body, body.trim()].filter(Boolean).join('\n\n')
+  const older = pending && pending.commit !== pr.headCommit
+  const actions: Record<GitHubReviewEvent, string> = {
+    COMMENT: 'Comment',
+    APPROVE: 'Approve',
+    REQUEST_CHANGES: 'Request changes'
+  }
+  const commentOnly = own || pr.isDraft
+  async function submit(): Promise<void> {
+    if (
+      !window.confirm(
+        `${actions[event]} on ${pr.url} at ${pr.headCommit.slice(0, 8)} with ${count}?${pending ? `\nThis publishes your pending GitHub review (${pending.comments.length} existing, ${additions} new).` : ''}\n\n${summary}`
+      )
+    )
+      return
+    setBusy(true)
+    setError('')
+    const result = await window.api.submitGitHubReview(
+      pr.id,
+      pr.headCommit,
+      event,
+      summary,
+      selected,
+      pending
+    )
+    setBusy(false)
+    if (!result.ok) {
+      setChecked(false)
+      setIncludePending(false)
+      setError(result.error)
+      return
+    }
+    setUrl(result.data.url)
+    setWarning(result.data.warning)
+    setPending(null)
+    setOpen(false)
+    setEditedBody(null)
+    setEvent('COMMENT')
+    onSubmitted()
+  }
+  return (
+    <div className="ado-panel">
+      <div className="ado-panel-row">
+        <button
+          className="btn"
+          disabled={busy || checking}
+          onClick={() => {
+            if (!open) void checkPending()
+            setOpen(!open)
+          }}
+        >
+          {open
+            ? 'Hide review'
+            : queued.length
+              ? 'Continue GitHub review…'
+              : 'Submit GitHub review…'}
+        </button>
+        {queued.length > 0 && <span className="muted small">{queued.length} queued locally</span>}
+        {url && (
+          <a href={url} target="_blank" rel="noreferrer">
+            View submitted review
+          </a>
+        )}
+      </div>
+      {warning && <div className="banner warn">{warning}</div>}
+      {open && (
+        <>
+          <div className="ado-panel-row">
+            {checking ? (
+              <span role="status">Checking GitHub for a pending review…</span>
+            ) : (
+              <button className="btn small-btn" disabled={busy} onClick={() => void checkPending()}>
+                Reload review
+              </button>
+            )}
+            <a href={`${pr.url}/files`} target="_blank" rel="noreferrer">
+              Review on GitHub
+            </a>
+          </div>
+          {pending && checked && (
+            <div className="ado-panel">
+              <strong>
+                Your pending GitHub review ({pending.comments.length}{' '}
+                {pending.comments.length === 1 ? 'comment' : 'comments'})
+              </strong>
+              {older && (
+                <span className="muted small">
+                  Started on an earlier commit. Check these comments before publishing. Approval
+                  requires a fresh review.
+                </span>
+              )}
+              {pending.body && <div className="reply-text">{pending.body}</div>}
+              <div className="github-review-drafts">
+                {pending.comments.map((c) => (
+                  <div key={c.id} className="prior-comment">
+                    <span className="mono small">
+                      {c.path}
+                      {c.line ? `:${c.line}` : ''}
+                      {c.outdated ? ' (outdated)' : ''}
+                      {c.reply ? ' (reply)' : ''}
+                    </span>
+                    <span className="reply-text">{c.body}</span>
+                  </div>
+                ))}
+              </div>
+              {additions < selected.length && (
+                <span>Matching comments already in this review won’t be added twice.</span>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includePending}
+                  disabled={busy}
+                  onChange={(e) => setIncludePending(e.target.checked)}
+                />
+                Submit this pending review with {additions} new{' '}
+                {additions === 1 ? 'comment' : 'comments'}
+              </label>
+              <span className="muted small">
+                GitHub allows one pending review. To keep it separate, finish it on GitHub, then
+                reload here.
+              </span>
+            </div>
+          )}
+          <span className="muted small">
+            Select saved inline drafts to include. Unchecked drafts stay local. Post file-only
+            comments individually.
+          </span>
+          {drafts.length > 1 && selected.length < drafts.length && (
+            <div className="ado-panel-row">
+              <button
+                className="btn small-btn"
+                disabled={busy}
+                onClick={() =>
+                  void updateQueue(
+                    drafts.map((d) => d.finding.id),
+                    true
+                  )
+                }
+              >
+                Queue all ({drafts.length})
+              </button>
+            </div>
+          )}
+          {drafts.length > 0 && (
+            <div className="github-review-drafts">
+              {drafts.map(({ finding, draft }) => (
+                <label key={finding.id}>
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={!!finding.reviewQueued}
+                    onChange={(e) => void updateQueue([finding.id], e.target.checked)}
+                  />
+                  <span>
+                    <strong>
+                      {finding.bucket} · {finding.title}
+                    </strong>
+                    <span className="mono muted small">
+                      {draft.path}:{draft.line}
+                    </span>
+                    <span className="reply-text">{draft.body}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+          {unavailable.map((f) => (
+            <div className="banner warn" key={f.id}>
+              {f.publicId} is queued but needs a valid draft and line in the latest diff.{' '}
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => void updateQueue([f.id], false)}
+              >
+                Remove from review
+              </button>
+            </div>
+          ))}
+          <div className="ado-panel-row">
+            <select
+              aria-label="GitHub review action"
+              className="status-select"
+              disabled={busy}
+              value={event}
+              onChange={(e) => setEvent(e.target.value as GitHubReviewEvent)}
+            >
+              <option value="COMMENT">Comment</option>
+              <option value="APPROVE" disabled={commentOnly || !!older}>
+                Approve
+              </option>
+              <option value="REQUEST_CHANGES" disabled={commentOnly}>
+                Request changes
+              </option>
+            </select>
+            {commentOnly && (
+              <span className="muted small">
+                Only comments are available on your own PRs and drafts.
+              </span>
+            )}
+          </div>
+          <textarea
+            className="comment-editor"
+            aria-label="GitHub review summary"
+            rows={3}
+            value={body}
+            disabled={busy}
+            placeholder={
+              pending?.body
+                ? 'Add to the pending summary (optional)'
+                : event === 'APPROVE'
+                  ? 'Optional review summary'
+                  : 'Review summary'
+            }
+            onChange={(e) => setEditedBody(e.target.value)}
+          />
+          {error && <div className="banner err">{error}</div>}
+          <div className="ado-panel-row">
+            <button
+              className="btn primary"
+              disabled={
+                busy ||
+                !checked ||
+                (!!pending && !includePending) ||
+                (!!older && event === 'APPROVE') ||
+                unavailable.length > 0 ||
+                pr.reviewStatus === 'reviewing' ||
+                (event !== 'APPROVE' && !summary.trim()) ||
+                (commentOnly && event !== 'COMMENT')
+              }
+              onClick={() => void submit()}
+            >
+              {busy ? 'Submitting…' : `${actions[event]} on GitHub${total ? ` (${count})` : ''}`}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 function PriorComments({ comments }: { comments: PostedComment[] }): JSX.Element {
   return (
     <section className="prior-comments">
@@ -1161,7 +1631,7 @@ function PriorComments({ comments }: { comments: PostedComment[] }): JSX.Element
       </h2>
       <p className="muted small">
         These were posted in an earlier review. Their status and discussion below are kept in sync
-        with Azure DevOps.
+        with the pull request.
       </p>
       {comments.map((c) => (
         <div key={c.id} className="prior-comment">

@@ -8,8 +8,16 @@ import type {
   ResolutionAssessment
 } from '../../../shared/types'
 import { Markdown } from './Markdown'
+import { needsFindingLine } from '../../../shared/types'
 
 interface Props {
+  github: boolean
+  queued: boolean
+  reviewBusy: boolean
+  locating: boolean
+  locationError?: string
+  onToggleReview?: () => void
+  onPickLine: (finding: Finding) => void
   finding: Finding
   model: string
   onChanged: () => Promise<void> | void
@@ -18,7 +26,7 @@ interface Props {
   openCodeHandoff?: OpenCodeHandoff | null
   onOpenCodeChanged?: (handoff: OpenCodeHandoff, transcriptChanged?: boolean) => void
   focusNonce?: number
-  currentHeadCommit?: string
+  currentHeadCommit: string
 }
 
 const REFINEMENTS: Array<{ key: string; label: string; instruction: string }> = [
@@ -87,6 +95,13 @@ const THREAD_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
 ]
 
 export function FindingCard({
+  github,
+  queued,
+  reviewBusy,
+  locating,
+  locationError,
+  onToggleReview,
+  onPickLine,
   finding,
   model,
   onChanged,
@@ -191,6 +206,11 @@ export function FindingCard({
       await onChanged()
     })
   }
+
+  useEffect(() => {
+    setCode(null)
+    setShowCode(false)
+  }, [finding.line, finding.anchorCommit])
 
   async function viewCode(): Promise<void> {
     if (showCode) {
@@ -389,8 +409,17 @@ export function FindingCard({
     })
   }
 
-  const posted = finding.comment?.status === 'posted' && finding.comment?.adoThreadId !== null
+  const posted =
+    finding.comment?.status === 'posted' && (github || finding.comment.adoThreadId !== null)
+  const olderLocation = !!finding.filePath && finding.anchorCommit !== currentHeadCommit
+  const needsLocation = needsFindingLine(finding, currentHeadCommit)
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
+  const providerName = github ? 'GitHub' : 'Azure DevOps'
+  const statusOptions = github
+    ? THREAD_STATUS_OPTIONS.filter(
+        (option) => option.value === 'active' || option.value === 'fixed'
+      )
+    : THREAD_STATUS_OPTIONS
   const threadStatusValue =
     THREAD_STATUS_OPTIONS.find(
       (o) => o.value.toLowerCase() === (finding.comment?.threadStatus ?? 'active').toLowerCase()
@@ -456,6 +485,33 @@ export function FindingCard({
             <div className="finding-loc mono small">
               {finding.filePath}
               {finding.line ? `:${finding.line}` : ''}
+              {locating ? (
+                <span className="muted" role="status">
+                  {' '}
+                  · Checking the latest diff…
+                </span>
+              ) : (
+                needsLocation && (
+                  <div className="ado-panel-row">
+                    <span className="muted">
+                      {locationError ||
+                        (olderLocation
+                          ? 'No matching line in the latest diff.'
+                          : github
+                            ? 'File-level comment. Choose a line to include it in a review.'
+                            : 'No specific line found.')}
+                    </span>
+                    <button
+                      className="btn small-btn"
+                      disabled={!!busy || reviewBusy || dirty}
+                      title={dirty ? 'Save edits before switching tabs' : undefined}
+                      onClick={() => onPickLine(finding)}
+                    >
+                      Choose in Files
+                    </button>
+                  </div>
+                )
+              )}
             </div>
           )}
 
@@ -736,7 +792,9 @@ export function FindingCard({
           )}
           {showCode && code && !code.isDiff && (
             <div className="muted small">
-              This file is unchanged in the PR — showing current content.
+              {github
+                ? 'Showing file content at the reviewed commit.'
+                : 'This file is unchanged in the PR — showing current content.'}
             </div>
           )}
           {showCode && code && code.targetLine === null && (
@@ -758,13 +816,18 @@ export function FindingCard({
             <div className="comment-draft">
               <strong>
                 {posted
-                  ? 'Comment (posted to Azure DevOps)'
+                  ? `Comment (posted to ${providerName})`
                   : finding.comment.status === 'posted'
                     ? 'Comment (marked posted locally)'
                     : 'Comment (draft)'}
               </strong>
 
-              {posted ? (
+              {posted && finding.comment.adoThreadId === null ? (
+                <>
+                  <div className="muted small">Thread not linked. See Comments on the PR.</div>
+                  <div className="reply-text">{finding.comment.draftText}</div>
+                </>
+              ) : posted ? (
                 <>
                   <div className="thread-state">
                     <span
@@ -780,12 +843,12 @@ export function FindingCard({
                     <span className="spacer" />
                     <select
                       className="mini-status-select"
-                      title="Set the Azure DevOps comment status"
+                      title={`Set the ${providerName} comment status`}
                       value={threadStatusValue}
                       onChange={(e) => void setThreadStatus(e.target.value)}
                       disabled={busy !== null}
                     >
-                      {THREAD_STATUS_OPTIONS.map((o) => (
+                      {statusOptions.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
                         </option>
@@ -924,7 +987,7 @@ export function FindingCard({
                 💬 Chat about this finding
               </button>
             )}
-            {!openCodeHandoff && (
+            {!github && !openCodeHandoff && (
               <button className="btn" onClick={openCode} disabled={busy !== null}>
                 {busy === 'opencode-open' ? 'Opening…' : 'Open in OpenCode'}
               </button>
@@ -932,13 +995,56 @@ export function FindingCard({
             <button className="btn" onClick={draft} disabled={busy !== null || posted}>
               {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
             </button>
+            {github && !posted && (
+              <button
+                className="btn"
+                onClick={onToggleReview}
+                disabled={busy !== null || reviewBusy || !onToggleReview || (dirty && !queued)}
+                title={
+                  queued
+                    ? 'Remove this draft without deleting it'
+                    : olderLocation
+                      ? 'This comment needs a line in the latest diff'
+                      : !finding.filePath || !finding.line
+                        ? 'Reviews require a changed file and line'
+                        : !onToggleReview || dirty
+                          ? 'Save an inline draft on an open or accepted finding first'
+                          : 'Queue this draft locally without posting it'
+                }
+              >
+                {queued ? 'Remove from review' : 'Add to review'}
+              </button>
+            )}
             <button
               className="btn primary"
               onClick={post}
-              disabled={busy !== null || !finding.comment || posted || dirty}
-              title={dirty ? 'Save your edits before posting' : undefined}
+              disabled={
+                busy !== null ||
+                !finding.comment ||
+                locating ||
+                posted ||
+                dirty ||
+                (github && (!finding.filePath || olderLocation || queued || reviewBusy))
+              }
+              title={
+                github && olderLocation
+                  ? 'This comment needs a line in the latest diff'
+                  : github && queued
+                    ? 'Remove from review before posting separately'
+                    : dirty
+                      ? 'Save your edits before posting'
+                      : github && !finding.filePath
+                        ? 'Inline comments require a changed file'
+                        : undefined
+              }
             >
-              {busy === 'post' ? '…' : posted ? 'Posted' : 'Post to Azure DevOps'}
+              {busy === 'post'
+                ? '…'
+                : posted
+                  ? 'Posted'
+                  : github
+                    ? 'Post now'
+                    : `Post to ${providerName}`}
             </button>
             <span className="spacer" />
             <button

@@ -1,15 +1,65 @@
 # BotSpector 🕵️
 
 Your slightly nosy PR sidekick. A desktop app (Electron + React + TypeScript) that
-snoops through pull requests from your Azure DevOps repositories and reviews each one
+snoops through pull requests from GitHub and Azure DevOps repositories and reviews each one
 with a GitHub Copilot–powered agent. Findings are grouped into
 **Blocking / High / Medium / Low / Nit**, each with its own ID and status, and can
-be expanded, explained, drafted into a comment, and posted back to Azure DevOps.
+be expanded, explained, drafted into a comment, and posted back to the PR.
+
+## Finding lines
+
+For GitHub and Azure DevOps, BotSpector gives Copilot numbered diffs and
+checks code-specific findings against the reviewed commit. If a line is
+missing or invalid, Copilot can make a follow-up request to locate it.
+File-wide findings can stay unanchored.
+
+When you open a PR or its head changes, BotSpector automatically checks
+missing or outdated lines on open and accepted findings, including those
+kept from earlier reviews. This can use additional Copilot requests.
+It keeps your drafts and never posts or signs off a review. If no reliable
+match is found, **Choose in Files** lets you pick a line yourself.
 
 ## How it works
 
+The review agent gets PR context and read-only tools from a repository provider.
+Signing in to GitHub
+Copilot selects the review backend, not a GitHub repository connection.
+
 - **GitHub Copilot** is the review model backend. You sign in once via the GitHub
   OAuth **device flow** (no API key), and pick from the latest Claude / GPT models.
+- **GitHub.com** uses Octokit to read open PRs, patches and files
+  at the reviewed commit. Use **Files** to browse diffs, explain changes or start
+  a chat about a file. From a finding, **View code** reads its anchored commit
+  and **Show in Files** jumps to the current PR diff. Refresh the PR to reload
+  changes. GitHub may omit patches for binary or large files.
+  **Comments** shows PR discussion, review summaries and inline threads.
+  **Reply** posts to an inline thread; **Post PR comment** adds a new top-level
+  comment, since GitHub does not thread general comments. Both require
+  **Pull requests: Read and write**. Reading discussions, explaining comments
+  and creating local findings only require read access.
+  With write access, **Post now** immediately sends a saved draft to the finding's
+  line (or file if no line is specified). BotSpector checks the reviewed commit
+  and diff first. Refresh the PR if the head changed.
+  Findings without a changed file cannot be posted inline. Use
+  **Resolve** or **Reopen** in Comments to change an inline conversation's
+  status. Checking a fix with Copilot does not resolve it automatically.
+  **Submit GitHub review** lets you comment, approve or request changes.
+  Choose **Add to review** on a saved inline draft to queue it locally, or
+  tick it in the review form. **Remove from review** keeps the draft.
+  **Queue all** selects all eligible drafts. BotSpector remembers the queue
+  across restarts and new commits. **Continue GitHub review** reopens it.
+  If a queued comment no longer has a valid line, choose a new one or remove
+  it from the queue before submitting. The review
+  summary updates with the number of selected comments until you edit it.
+  If you already have a pending GitHub review, BotSpector shows its summary
+  and comments. Tick **Submit this pending review** to publish them together
+  with your selected drafts. Otherwise finish it on GitHub and click **Reload
+  review**. If submission is interrupted, reload to check what GitHub saved
+  before retrying. Matching pending comments are not added twice.
+  Check the selected comments, locations and commit
+  before confirming. GitHub receives one review. Unchecked drafts stay local;
+  file-only comments must be posted individually. On your own PRs and drafts
+  you can only comment. OpenCode handoffs are not yet available for GitHub.
 - **Azure DevOps** is accessed through the official Microsoft
   [`@azure-devops/mcp`](https://github.com/microsoft/azure-devops-mcp) MCP server,
   spawned by the app and authenticated with a **Personal Access Token (PAT)**.
@@ -20,9 +70,16 @@ be expanded, explained, drafted into a comment, and posted back to Azure DevOps.
 
 - Node.js 20+ and npm
 - A GitHub account with a Copilot subscription
-- An Azure DevOps PAT with **Code: Read** and **Pull Request: Read** scopes
+- A GitHub fine-grained PAT with **Contents: Read** and **Pull requests: Read**
+  for the selected repositories, or an Azure DevOps PAT with **Code: Read**
+  and **Pull Request: Read** scopes
 
 ## Run
+
+In VS Code, run `npm install` once, then press **F5** with **BotSpector (Electron)**
+selected. This builds the app and debugs the Electron main process. It uses
+`~/.botspector-dev` for separate settings and review history, so sign in and add
+your repository on first launch. Restart debugging to pick up code changes.
 
 ```bash
 npm install      # installs deps and rebuilds better-sqlite3 for Electron
@@ -114,13 +171,19 @@ by GitHub Actions. Azure PRs, branch policies, and secure files remain in Azure.
 1. Open **Settings**.
 2. Click **Sign in to GitHub Copilot** and enter the shown code at the URL.
 3. Pick a **model** (latest Claude / GPT).
-4. Add a named repository profile with its Azure DevOps **organization**, **project**,
-   **repository**, **identity**, and **PAT**, then Save.
+4. Under **Repositories**, add a named profile and choose a provider:
+   - **GitHub**: enter the repository PAT, click **Load repositories** and select
+     a repository, or enter its owner and name directly. The picker defaults to
+     repositories you own. Tick **Include organisation repositories** to also list
+     repositories from organisations you belong to. Save to verify access
+     and detect your GitHub login.
+   - **Azure DevOps**: enter the organization, project, repository, identity
+     and PAT, then save.
 5. Go to **Pull requests**, Refresh, open a PR, and click **Review this PR**.
 
 Add more repository profiles in **Settings**, then switch the active repository from the sidebar.
 Each profile keeps its identity, PAT, pull requests, and review history separate. When adding a
-repository, choose **Reuse PAT from** to copy a saved PAT from another profile, or enter a new PAT.
+new Azure DevOps repository, choose **Reuse PAT from** to copy a saved Azure DevOps PAT, or enter a new PAT.
 Only profiles with a saved PAT are offered. The copy is encrypted separately when you save;
 changing or removing the original profile does not change the new profile's PAT. Ensure the
 reused PAT grants access to the new repository.

@@ -69,6 +69,20 @@ describe('repository profile persistence', () => {
     expect(getSetting('myIdentity')).toBe('Siobhan Web')
   })
 
+  it('isolates GitHub profiles from Azure and restores the same profile when re-added', () => {
+    const azure = saveRepositoryProfile(null, profile('Azure', 'web'))
+    const input = { ...profile('GitHub', 'web', ''), provider: 'github' as const }
+    const github = saveRepositoryProfile(null, input)
+    expect(github.id).not.toBe(azure.id)
+    expect(github.provider).toBe('github')
+    expect(() => saveRepositoryProfile(null, { ...input, adoRepo: 'WEB' })).toThrow(
+      'already has a profile'
+    )
+    expect(() => saveRepositoryProfile(azure.id, input)).toThrow('change repository provider')
+    deleteRepositoryProfile(github.id)
+    expect(saveRepositoryProfile(null, input).id).toBe(github.id)
+  })
+
   it('keeps identities isolated by repository profile and async context', async () => {
     const web = saveRepositoryProfile(null, profile('Web', 'web-app', 'DillonWay', 'Siobhan Web'))
     const api = saveRepositoryProfile(null, profile('API', 'api', 'DillonWay', 'Siobhan API'))

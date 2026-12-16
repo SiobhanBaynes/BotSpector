@@ -59,7 +59,7 @@ describe('runMigrations', () => {
   it('migrates a fresh database to the latest version', () => {
     runMigrations(database)
 
-    expect(database.pragma('user_version', { simple: true })).toBe(18)
+    expect(database.pragma('user_version', { simple: true })).toBe(22)
   })
 
   it('creates every application table', () => {
@@ -134,7 +134,8 @@ describe('runMigrations', () => {
         'created_at',
         'archived_at',
         'my_identity',
-        'local_checkout_path'
+        'local_checkout_path',
+        'provider'
       ]
     ],
     [
@@ -176,7 +177,10 @@ describe('runMigrations', () => {
         'status',
         'explanation',
         'model',
-        'contributors'
+        'contributors',
+        'source_commit',
+        'anchor_commit',
+        'review_queued'
       ]
     ],
     [
@@ -282,7 +286,7 @@ describe('runMigrations', () => {
     expect(database.prepare('SELECT value FROM settings WHERE key = ?').pluck().get('theme')).toBe(
       'dark'
     )
-    expect(database.pragma('user_version', { simple: true })).toBe(18)
+    expect(database.pragma('user_version', { simple: true })).toBe(22)
   })
 
   it('does not downgrade a database with a newer schema version', () => {
@@ -303,6 +307,10 @@ describe('runMigrations', () => {
 
   it('preserves legacy PR-wide OpenCode handoffs when upgrading version 16', () => {
     database.exec(`
+      CREATE TABLE repository_profiles (
+        id TEXT PRIMARY KEY, nickname TEXT, ado_org TEXT, ado_project TEXT, ado_repo TEXT,
+        created_at TEXT, archived_at TEXT, my_identity TEXT, local_checkout_path TEXT
+      );
       CREATE TABLE pull_requests (id INTEGER PRIMARY KEY);
       CREATE TABLE findings (id INTEGER PRIMARY KEY);
       CREATE TABLE chat_messages (
@@ -341,7 +349,7 @@ describe('runMigrations', () => {
 
     runMigrations(database)
 
-    expect(database.pragma('user_version', { simple: true })).toBe(18)
+    expect(database.pragma('user_version', { simple: true })).toBe(22)
     expect(database.prepare('SELECT * FROM opencode_handoffs WHERE id = 10').get()).toMatchObject({
       pr_id: 1,
       finding_id: null,
@@ -415,7 +423,7 @@ describe('runMigrations', () => {
 
     runMigrations(database)
 
-    expect(database.pragma('user_version', { simple: true })).toBe(18)
+    expect(database.pragma('user_version', { simple: true })).toBe(22)
     expect(database.prepare('SELECT * FROM posted_comments').get()).toMatchObject({
       pr_id: 1,
       ado_thread_id: 400,
@@ -467,6 +475,7 @@ describe('runMigrations', () => {
         ('myIdentity', 'Siobhan Legacy');
       INSERT INTO pull_requests (id, ado_pr_id, repo) VALUES (1, 42, 'web-app');
       INSERT INTO reviews (id, pr_id) VALUES (10, 1);
+      CREATE TABLE findings (id INTEGER PRIMARY KEY);
       PRAGMA user_version = 13;
     `)
 
@@ -498,7 +507,7 @@ describe('runMigrations', () => {
       profile.id
     )
     expect(database.prepare('SELECT pr_id FROM reviews WHERE id = 10').pluck().get()).toBe(1)
-    expect(database.pragma('user_version', { simple: true })).toBe(18)
+    expect(database.pragma('user_version', { simple: true })).toBe(22)
   })
 
   it('copies the legacy identity to every repository profile when upgrading version 14', () => {
@@ -524,6 +533,7 @@ describe('runMigrations', () => {
       INSERT INTO repository_profiles (id, nickname, ado_org, ado_project, ado_repo) VALUES
         ('web', 'Web', 'contoso', 'DillonWay', 'web-app'),
         ('api', 'API', 'contoso', 'DillonWay', 'api');
+      CREATE TABLE findings (id INTEGER PRIMARY KEY);
       PRAGMA user_version = 14;
     `)
 
@@ -535,7 +545,7 @@ describe('runMigrations', () => {
       { id: 'api', my_identity: 'Siobhan Legacy' },
       { id: 'web', my_identity: 'Siobhan Legacy' }
     ])
-    expect(database.pragma('user_version', { simple: true })).toBe(18)
+    expect(database.pragma('user_version', { simple: true })).toBe(22)
   })
 
   it('backfills cached PRs when the configured repository is an ID instead of its name', () => {
@@ -559,6 +569,7 @@ describe('runMigrations', () => {
       INSERT INTO pull_requests (id, ado_pr_id, repo, active) VALUES
         (1, 42, 'web-app', 1),
         (2, 41, 'web-app', 0);
+      CREATE TABLE findings (id INTEGER PRIMARY KEY);
       PRAGMA user_version = 13;
     `)
 
@@ -591,6 +602,7 @@ describe('runMigrations', () => {
       INSERT INTO pull_requests (id, ado_pr_id, repo, active) VALUES
         (1, 42, 'web-app', 1),
         (2, 42, 'api', 1);
+      CREATE TABLE findings (id INTEGER PRIMARY KEY);
       PRAGMA user_version = 13;
     `)
 

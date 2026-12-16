@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   Comment,
   Finding,
+  GitHubReviewDraft,
   FindingBucket,
   FindingStatus,
   OpenCodeChangedFile,
@@ -57,6 +58,7 @@ export function setSetting(key: string, value: string): void {
 }
 
 interface RepositoryProfileRow {
+  provider: RepositoryProfile['provider']
   id: string
   nickname: string
   ado_org: string
@@ -68,6 +70,7 @@ interface RepositoryProfileRow {
 
 function mapRepositoryProfile(row: RepositoryProfileRow): RepositoryProfile {
   return {
+    provider: row.provider,
     id: row.id,
     nickname: row.nickname,
     adoOrg: row.ado_org,
@@ -79,15 +82,22 @@ function mapRepositoryProfile(row: RepositoryProfileRow): RepositoryProfile {
 }
 
 function normalizeRepositoryProfile(input: RepositoryProfileInput): RepositoryProfileInput {
+  const provider = input.provider ?? 'azure'
   const normalized = {
+    provider,
     nickname: input.nickname.trim(),
     adoOrg: input.adoOrg.trim(),
-    adoProject: input.adoProject.trim(),
+    // GitHub profiles use owner/repo without an Azure project.
+    adoProject: provider === 'github' ? '' : input.adoProject.trim(),
     adoRepo: input.adoRepo.trim(),
     myIdentity: input.myIdentity.trim(),
     localCheckoutPath: input.localCheckoutPath?.trim() ?? ''
   }
   if (!normalized.nickname) throw new Error('Repository nickname is required.')
+  if (provider === 'github') {
+    if (!normalized.adoOrg || !normalized.adoRepo) throw new Error('Select a GitHub repository.')
+    return normalized
+  }
   if (!normalized.adoOrg) throw new Error('Azure DevOps organization is required.')
   if (!normalized.adoProject) throw new Error('Azure DevOps project is required.')
   if (!normalized.adoRepo) throw new Error('Azure DevOps repository is required.')
@@ -98,7 +108,7 @@ function profileFromDb(profileId: string, includeArchived = false): RepositoryPr
   const archivedClause = includeArchived ? '' : 'AND archived_at IS NULL'
   const row = getDb()
     .prepare(
-      `SELECT id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
+      `SELECT id, nickname, provider, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
        FROM repository_profiles
        WHERE id = ? ${archivedClause}`
     )
@@ -124,7 +134,7 @@ function projectActiveProfile(profile: RepositoryProfile | null): void {
 export function listRepositoryProfiles(): RepositoryProfile[] {
   const rows = getDb()
     .prepare(
-      `SELECT id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
+      `SELECT id, nickname, provider, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
        FROM repository_profiles
        WHERE archived_at IS NULL
        ORDER BY nickname COLLATE NOCASE, id`
@@ -184,16 +194,21 @@ export function saveRepositoryProfile(
   return db.transaction(() => {
     const current = profileId ? profileFromDb(profileId) : null
     if (profileId && !current) throw new Error('Repository profile not found.')
+    if (current && current.provider !== normalized.provider) {
+      throw new Error('Add a new profile to change repository provider.')
+    }
 
     const sourceOwner = db
       .prepare(
         `SELECT id, archived_at
          FROM repository_profiles
-         WHERE ado_org = ? AND ado_project = ? AND ado_repo = ?`
+         WHERE provider = ? AND ado_org = ? AND ado_project = ? AND ado_repo = ?`
       )
-      .get(normalized.adoOrg, normalized.adoProject, normalized.adoRepo) as
+      .get(normalized.provider, normalized.adoOrg, normalized.adoProject, normalized.adoRepo) as
       { id: string; archived_at: string | null } | undefined
     if (sourceOwner && sourceOwner.id !== profileId && sourceOwner.archived_at === null) {
+      if (normalized.provider === 'github')
+        throw new Error('That GitHub repository already has a profile.')
       throw new Error('That Azure DevOps repository already has a profile.')
     }
 
@@ -253,8 +268,8 @@ export function saveRepositoryProfile(
     } else {
       db.prepare(
         `INSERT INTO repository_profiles
-           (id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+           (id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path, provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         targetId,
         normalized.nickname,
@@ -262,7 +277,8 @@ export function saveRepositoryProfile(
         normalized.adoProject,
         normalized.adoRepo,
         normalized.myIdentity,
-        normalized.localCheckoutPath
+        normalized.localCheckoutPath,
+        normalized.provider
       )
     }
 
@@ -691,12 +707,13 @@ export function createReview(
     let reviewId: number
     if (existing) {
       reviewId = existing.id
-      // Drop this review's transient findings, but keep any that have a posted
+      // Drop this review's transient findings, but keep any that have a queued or posted
       // comment or OpenCode work session so their source finding, triage, and
       // resumable work survive the re-review.
       db.prepare(
         `DELETE FROM findings
          WHERE review_id = @reviewId
+           AND review_queued = 0
            AND id NOT IN (
              SELECT c.finding_id FROM comments c
              WHERE c.finding_id IN (SELECT id FROM findings WHERE review_id = @reviewId)
@@ -744,14 +761,14 @@ export function createReview(
     }
 
     const insert = db.prepare(
-      `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors)
-       VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]')`
+      `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors, source_commit)
+       VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]', @reviewedCommit)`
     )
     const createdFindingIds: string[] = []
     for (const f of findings) {
       const publicId =
         f.publicId && !used.has(f.publicId) ? (used.add(f.publicId), f.publicId) : nextId()
-      insert.run({ reviewId, ...f, publicId, model })
+      insert.run({ reviewId, ...f, publicId, model, reviewedCommit })
       createdFindingIds.push(publicId)
     }
 
@@ -824,11 +841,13 @@ export function addManualFinding(prId: number, model: string, finding: NewFindin
     const insertedId = Number(
       db
         .prepare(
-          `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors)
-           VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]')`
+          `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors, source_commit)
+           VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]',
+             (SELECT head_commit FROM pull_requests WHERE id = @prId))`
         )
         .run({
           reviewId: review.id,
+          prId,
           publicId,
           model,
           bucket: finding.bucket,
@@ -898,6 +917,9 @@ export function applyContributions(
 interface FindingRow {
   id: number
   review_id: number
+  source_commit: string | null
+  anchor_commit: string | null
+  review_queued: number
   public_id: string
   bucket: string
   title: string
@@ -958,6 +980,8 @@ function mapFinding(row: FindingRow, comment: Comment | null): Finding {
   return {
     id: row.id,
     reviewId: row.review_id,
+    anchorCommit: row.anchor_commit || row.source_commit || null,
+    reviewQueued: row.review_queued === 1,
     publicId: row.public_id,
     bucket: row.bucket as FindingBucket,
     title: row.title,
@@ -1120,6 +1144,15 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
   })
 }
 
+export function findingSourceCommit(findingId: number): string {
+  const row = getDb().prepare('SELECT source_commit FROM findings WHERE id = ?').get(findingId) as
+    { source_commit: string | null } | undefined
+  const commit = row?.source_commit
+  if (!commit)
+    throw new Error('This finding has no recorded source commit. Locate its line before posting.')
+  return commit
+}
+
 export function getFinding(findingId: number): Finding | null {
   const db = getDb()
   const fr = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId) as
@@ -1130,8 +1163,29 @@ export function getFinding(findingId: number): Finding | null {
   return mapFinding(fr, commentRow ? mapComment(commentRow) : null)
 }
 
+export function setFindingLine(findingId: number, head: string, line: number): void {
+  const result = getDb()
+    .prepare(
+      `UPDATE findings SET line = @line, anchor_commit = @head
+    WHERE id = @findingId AND (line IS NULL OR line <= 0 OR COALESCE(anchor_commit, source_commit, '') != @head)
+    AND status != 'posted'
+    AND NOT EXISTS (SELECT 1 FROM comments WHERE finding_id = findings.id AND status = 'posted')
+    AND EXISTS (SELECT 1 FROM reviews r JOIN pull_requests p ON p.id = r.pr_id
+      WHERE r.id = findings.review_id AND p.head_commit = @head)`
+    )
+    .run({ line, findingId, head })
+  if (!result.changes)
+    throw new Error('This finding or PR changed. Refresh before choosing a line.')
+}
+
 export function setFindingStatus(findingId: number, status: FindingStatus): void {
-  getDb().prepare('UPDATE findings SET status = ? WHERE id = ?').run(status, findingId)
+  getDb()
+    .prepare(
+      `UPDATE findings SET status = @status,
+    review_queued = CASE WHEN @status IN ('dismissed','posted') THEN 0 ELSE review_queued END
+    WHERE id = @findingId`
+    )
+    .run({ status, findingId })
 }
 
 export function setFindingExplanation(findingId: number, explanation: string): void {
@@ -1145,6 +1199,62 @@ export function upsertComment(findingId: number, draftText: string): void {
        ON CONFLICT(finding_id) DO UPDATE SET draft_text = excluded.draft_text`
     )
     .run(findingId, draftText)
+}
+
+export function validateReviewDrafts(
+  prId: number,
+  head: string,
+  drafts: GitHubReviewDraft[]
+): Finding[] {
+  const review = getReviewForPr(prId)
+  const seen = new Set<number>()
+  return drafts.map(({ findingId, path, line, body }) => {
+    const finding = review?.findings.find((f) => f.id === findingId)
+    if (
+      seen.has(findingId) ||
+      !finding ||
+      finding.status === 'dismissed' ||
+      finding.status === 'posted' ||
+      finding.comment?.status !== 'draft' ||
+      finding.comment.draftText.trim() !== body ||
+      finding.filePath?.replace(/^\/+/, '') !== path ||
+      finding.line !== line
+    ) {
+      throw new Error('The selected drafts have changed. Refresh and check your selection.')
+    }
+    if (finding.anchorCommit !== head)
+      throw new Error(
+        `${path}:${line} was reviewed on an older commit. Locate the line on the latest diff before submitting.`
+      )
+    seen.add(findingId)
+    return finding
+  })
+}
+
+export function setReviewQueued(prId: number, ids: number[], queued: boolean): void {
+  const db = getDb()
+  const update = db.prepare(`UPDATE findings SET review_queued = @queued
+    WHERE id = @id AND review_id IN (SELECT id FROM reviews WHERE pr_id = @prId)
+      AND (@queued = 0 OR (status IN ('open','accepted') AND line > 0 AND file_path IS NOT NULL
+        AND COALESCE(anchor_commit,source_commit) = (SELECT head_commit FROM pull_requests WHERE id = @prId)
+        AND EXISTS (SELECT 1 FROM comments c WHERE c.finding_id = findings.id
+          AND c.status = 'draft' AND trim(c.draft_text) != '')))`)
+  db.transaction(() => {
+    for (const id of ids) {
+      if (!update.run({ id, prId, queued: Number(queued) }).changes)
+        throw new Error('This draft changed. Refresh the PR before updating the queue.')
+    }
+  })()
+}
+
+export function markReviewDraftsPosted(drafts: GitHubReviewDraft[]): void {
+  const db = getDb()
+  db.transaction(() => {
+    for (const draft of drafts) {
+      markCommentPosted(draft.findingId, null)
+      setFindingStatus(draft.findingId, 'posted')
+    }
+  })()
 }
 
 export function markCommentPosted(findingId: number, adoThreadId: number | null): void {

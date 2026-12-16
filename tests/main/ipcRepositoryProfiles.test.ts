@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ipcMain } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { IPC } from '../../src/shared/ipc'
 import type {
+  Finding,
   IpcResult,
   RepositoryProfile,
   RepositoryProfileInput,
@@ -11,6 +12,12 @@ import type {
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }))
 vi.mock('../../src/main/db/repo', () => ({
+  getCurrentRepositoryProfile: vi.fn(),
+  withPullRequestProfile: vi.fn(),
+  getPullRequest: vi.fn(),
+  getReviewForPr: vi.fn(),
+  getFinding: vi.fn(),
+  setFindingLine: vi.fn(),
   listRepositoryProfiles: vi.fn(),
   saveRepositoryProfile: vi.fn(),
   getActiveRepositoryProfile: vi.fn(),
@@ -21,6 +28,7 @@ vi.mock('../../src/main/secrets', () => ({
     migrateLegacyAdoPat: vi.fn(),
     assertSecureStorageAvailable: vi.fn(),
     getAdoPat: vi.fn(),
+    getGitHubPat: vi.fn(),
     setAdoPat: vi.fn()
   }
 }))
@@ -28,18 +36,20 @@ vi.mock('../../src/main/copilot/auth', () => ({ isSignedIn: vi.fn() }))
 vi.mock('../../src/main/copilot/client', () => ({}))
 vi.mock('../../src/main/mcp/adoClient', () => ({ disconnect: vi.fn() }))
 vi.mock('../../src/main/mcp/adoService', () => ({}))
-vi.mock('../../src/main/agent/reviewer', () => ({}))
+vi.mock('../../src/main/agent/reviewer', () => ({ locateFindingLine: vi.fn() }))
 vi.mock('../../src/main/agent/skills', () => ({}))
 vi.mock('../../src/main/agent/skillStore', () => ({}))
 vi.mock('../../src/main/logger', () => ({}))
 vi.mock('../../src/main/opencode', () => ({}))
 
 import * as repo from '../../src/main/db/repo'
+import { locateFindingLine } from '../../src/main/agent/reviewer'
 import { secrets } from '../../src/main/secrets'
 import { disconnect } from '../../src/main/mcp/adoClient'
 import { registerIpcHandlers } from '../../src/main/ipc'
 
 const source: RepositoryProfile = {
+  provider: 'azure',
   id: 'source',
   nickname: 'Web',
   adoOrg: 'contoso',
@@ -72,6 +82,88 @@ async function saveProfile(
   if (!handler) throw new Error('Repository profile save handler was not registered')
   return handler({} as IpcMainInvokeEvent, profileId, { ...input, ...changes })
 }
+
+describe('automatic finding locations', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('checks missing and retained findings against one PR snapshot without retrying file-wide issues', async () => {
+    vi.resetAllMocks()
+    vi.mocked(repo.listRepositoryProfiles).mockReturnValue([])
+    vi.mocked(repo.withPullRequestProfile).mockImplementation((_id, run) => run())
+    vi.mocked(repo.getCurrentRepositoryProfile).mockReturnValue({ ...source, provider: 'github' })
+    vi.mocked(repo.getSetting).mockReturnValue('test-model')
+    vi.mocked(secrets.getGitHubPat).mockReturnValue('test')
+    vi.mocked(repo.getPullRequest, { partial: true }).mockReturnValue({
+      id: 1,
+      adoPrId: 6,
+      headCommit: 'head',
+      status: 'active'
+    })
+    const base: Finding = {
+      id: 1,
+      reviewId: 2,
+      publicId: 'F-001',
+      anchorCommit: 'old',
+      filePath: 'a.ts',
+      line: null,
+      bucket: 'Low',
+      title: 'Test',
+      description: 'Test',
+      status: 'open',
+      comment: null,
+      model: 'other',
+      contributors: [],
+      explanation: null
+    }
+    const findings: Finding[] = [
+      base,
+      { ...base, id: 2, anchorCommit: 'head' },
+      { ...base, id: 3, line: 1, anchorCommit: 'head' },
+      { ...base, id: 4, status: 'dismissed' },
+      { ...base, id: 5, status: 'posted' },
+      { ...base, id: 6, filePath: null }
+    ]
+    vi.mocked(repo.getReviewForPr, { partial: true }).mockReturnValue({ findings })
+    vi.mocked(repo.getFinding).mockImplementation((id) => findings.find((f) => f.id === id) ?? null)
+    const request = vi.fn<typeof fetch>(async (url) =>
+      String(url).includes('/files?')
+        ? Response.json([
+            {
+              filename: 'a.ts',
+              status: 'added',
+              additions: 1,
+              deletions: 0,
+              patch: '@@ -0,0 +1 @@\n+hello'
+            }
+          ])
+        : Response.json({
+            title: 'Test',
+            head: { sha: 'head' },
+            base: { sha: 'base' },
+            changed_files: 1
+          })
+    )
+    vi.stubGlobal('fetch', request)
+    vi.mocked(locateFindingLine).mockImplementation(async (f) => (f === base ? 1 : null))
+    registerIpcHandlers()
+    const handler = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === IPC.prLocateFindingLines)?.[1]
+    if (!handler) throw new Error('Missing PR location handler')
+    const check = () => handler({} as IpcMainInvokeEvent, 1, 'head')
+    expect(await check()).toMatchObject({
+      ok: true,
+      data: expect.arrayContaining([
+        { id: 1, line: 1 },
+        { id: 2, line: null }
+      ])
+    })
+    expect(await check()).toEqual({ ok: true, data: [] })
+    expect(repo.setFindingLine).toHaveBeenCalledExactlyOnceWith(1, 'head', 1)
+    expect(locateFindingLine).toHaveBeenCalledTimes(2)
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+})
 
 describe('repository profile PAT reuse IPC', () => {
   beforeEach(() => {

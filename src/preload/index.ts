@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
-  AdoCommentThread,
+  PrCommentThread,
+  PrThreadId,
   ChangedFile,
   ChatMessage,
   CodeSnippet,
@@ -9,8 +10,13 @@ import type {
   DeviceCodeInfo,
   FileDiff,
   Finding,
+  FindingLocation,
   FindingStatus,
   FindingThreadResolutionResult,
+  GitHubReviewDraft,
+  GitHubReviewEvent,
+  GitHubReviewResult,
+  PendingGitHubReview,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -49,6 +55,11 @@ export interface LoginStatus {
 const api = {
   // settings
   getSettings: (): Promise<IpcResult<Settings>> => ipcRenderer.invoke(IPC.settingsGet),
+  listGitHubRepositories: (
+    token: string,
+    includeOrganizations: boolean
+  ): Promise<IpcResult<string[]>> =>
+    ipcRenderer.invoke(IPC.githubRepositories, token, includeOrganizations),
   saveSettings: (partial: Partial<Pick<Settings, 'model'>>): Promise<IpcResult<Settings>> =>
     ipcRenderer.invoke(IPC.settingsSave, partial),
   saveRepositoryProfile: (
@@ -117,6 +128,19 @@ const api = {
     ipcRenderer.invoke(IPC.prGetAdoDetails, prId),
   setVote: (prId: number, vote: number): Promise<IpcResult<PrAdoDetails | null>> =>
     ipcRenderer.invoke(IPC.prSetVote, prId, vote),
+  setReviewQueued: (prId: number, ids: number[], queued: boolean): Promise<IpcResult<null>> =>
+    ipcRenderer.invoke(IPC.prSetReviewQueued, prId, ids, queued),
+  pendingGitHubReview: (prId: number): Promise<IpcResult<PendingGitHubReview | null>> =>
+    ipcRenderer.invoke(IPC.prPendingGitHubReview, prId),
+  submitGitHubReview: (
+    prId: number,
+    head: string,
+    event: GitHubReviewEvent,
+    body: string,
+    drafts: GitHubReviewDraft[],
+    pending: PendingGitHubReview | null
+  ): Promise<IpcResult<GitHubReviewResult>> =>
+    ipcRenderer.invoke(IPC.prSubmitGitHubReview, prId, head, event, body, drafts, pending),
   setAdoStatus: (
     prId: number,
     status: 'active' | 'abandoned'
@@ -132,9 +156,9 @@ const api = {
     ipcRenderer.invoke(IPC.prExplainFileChange, prId, path, model),
   refreshComments: (prId: number): Promise<IpcResult<Review | null>> =>
     ipcRenderer.invoke(IPC.prRefreshComments, prId),
-  getAdoComments: (prId: number): Promise<IpcResult<AdoCommentThread[]>> =>
+  getPrComments: (prId: number): Promise<IpcResult<PrCommentThread[]>> =>
     ipcRenderer.invoke(IPC.prGetAdoComments, prId),
-  explainAdoComment: (
+  explainPrComment: (
     prId: number,
     filePath: string | null,
     line: number | null,
@@ -148,12 +172,18 @@ const api = {
     line: number | null
   ): Promise<IpcResult<CodeSnippet | null>> =>
     ipcRenderer.invoke(IPC.prGetCodeSnippet, prId, filePath, line),
-  replyToAdoComment: (
+  replyToPrComment: (
     prId: number,
-    threadId: number,
+    threadId: PrThreadId,
     content: string
-  ): Promise<IpcResult<AdoCommentThread[]>> =>
+  ): Promise<IpcResult<PrCommentThread[]>> =>
     ipcRenderer.invoke(IPC.prReplyToComment, prId, threadId, content),
+  setGitHubThreadStatus: (
+    prId: number,
+    threadId: PrThreadId,
+    status: 'fixed' | 'active'
+  ): Promise<IpcResult<null>> =>
+    ipcRenderer.invoke(IPC.prSetGitHubThreadStatus, prId, threadId, status),
   getReviewHistory: (prId: number): Promise<IpcResult<ReviewSummary[]>> =>
     ipcRenderer.invoke(IPC.prGetReviewHistory, prId),
   getChangedFiles: (prId: number): Promise<IpcResult<ChangedFile[]>> =>
@@ -198,6 +228,10 @@ const api = {
     ipcRenderer.invoke(IPC.findingExplain, findingId, model),
   getFindingCode: (findingId: number): Promise<IpcResult<CodeSnippet | null>> =>
     ipcRenderer.invoke(IPC.findingGetCode, findingId),
+  locateFindingLines: (prId: number, head: string): Promise<IpcResult<FindingLocation[]>> =>
+    ipcRenderer.invoke(IPC.prLocateFindingLines, prId, head),
+  locateFindingLine: (findingId: number, line: number, head: string): Promise<IpcResult<number>> =>
+    ipcRenderer.invoke(IPC.findingLocateLine, findingId, line, head),
   draftComment: (findingId: number, model?: string): Promise<IpcResult<string>> =>
     ipcRenderer.invoke(IPC.findingDraftComment, findingId, model),
   refineComment: (
@@ -234,9 +268,9 @@ const api = {
     model?: string
   ): Promise<IpcResult<Finding>> =>
     ipcRenderer.invoke(IPC.findingCreateFromChat, prId, assistantMessage, model),
-  createFindingFromAdoComment: (
+  createFindingFromPrComment: (
     prId: number,
-    threadId: number,
+    threadId: PrThreadId,
     model?: string
   ): Promise<IpcResult<Finding>> =>
     ipcRenderer.invoke(IPC.findingCreateFromAdoComment, prId, threadId, model),

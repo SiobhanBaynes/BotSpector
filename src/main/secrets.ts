@@ -78,6 +78,8 @@ function getSecret(key: string): string | null {
 
 export const secrets = {
   assertSecureStorageAvailable,
+  setGitHubPat: (profileId: string, pat: string | null) => setSecret(`githubPat:${profileId}`, pat),
+  getGitHubPat: (profileId: string) => getSecret(`githubPat:${profileId}`),
   setAdoPat: (profileId: string, pat: string | null) => setSecret(adoPatKey(profileId), pat),
   getAdoPat: (profileId: string | null) => (profileId ? getSecret(adoPatKey(profileId)) : null),
   migrateLegacyAdoPat: (profileIds: string[]) => {

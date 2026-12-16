@@ -3,7 +3,7 @@ import { createHash } from 'crypto'
 import { getCurrentRepositoryProfileId, getSetting } from '../db/repo'
 import { secrets } from '../secrets'
 import type {
-  AdoCommentThread,
+  PrCommentThread,
   ChangedFile,
   PrAdoDetails,
   PrReviewer,
@@ -683,7 +683,7 @@ export async function fetchPullRequestThreads(adoPrId: number): Promise<ThreadSt
  * (votes, status changes, ref updates) and anchors each thread to a file/line
  * when the comment was made on code. Uses REST for the full thread payload.
  */
-export async function fetchPullRequestComments(adoPrId: number): Promise<AdoCommentThread[]> {
+export async function fetchPullRequestComments(adoPrId: number): Promise<PrCommentThread[]> {
   const cfg = restConfig()
   if (!cfg) return []
   const url = `${prRestUrl(cfg, adoPrId)}/threads?api-version=7.1`
@@ -712,7 +712,7 @@ export async function fetchPullRequestComments(adoPrId: number): Promise<AdoComm
     }>
   }
 
-  const result: AdoCommentThread[] = []
+  const result: PrCommentThread[] = []
   for (const t of data.value ?? []) {
     if (t.isDeleted) continue
     const comments = (t.comments ?? []).filter(
@@ -746,7 +746,7 @@ export async function fetchPullRequestComments(adoPrId: number): Promise<AdoComm
  *   - '' when the file does not exist at that version (added/deleted), and
  *   - null when REST is unavailable (no PAT/config) so callers can fall back.
  */
-async function fetchFileContentRest(
+export async function fetchFileContentRest(
   filePath: string,
   opts: { commit?: string; branch?: string }
 ): Promise<string | null> {

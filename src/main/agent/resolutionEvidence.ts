@@ -15,18 +15,18 @@ function normalizedPath(path: string): string {
 }
 
 export function buildResolutionEvidence(
-  files: ResolutionFileVersion[],
+  files: (ResolutionFileVersion | { path: string; patch: string })[],
   primaryPath: string | null
 ): string {
   const primary = primaryPath ? normalizedPath(primaryPath) : null
-  const uniqueFiles = new Map<string, ResolutionFileVersion>()
+  const uniqueFiles = new Map<string, (typeof files)[number]>()
   for (const file of files) {
     const path = normalizedPath(file.path)
     if (path && !uniqueFiles.has(path)) uniqueFiles.set(path, { ...file, path })
   }
 
   const ordered = [...uniqueFiles.values()]
-    .filter((file) => file.before !== file.after)
+    .filter((file) => 'patch' in file || file.before !== file.after)
     .sort((left, right) => {
       if (left.path === primary) return -1
       if (right.path === primary) return 1
@@ -36,15 +36,18 @@ export function buildResolutionEvidence(
   const sections: string[] = []
   let usedChars = 0
   for (const file of ordered.slice(0, MAX_EVIDENCE_FILES)) {
-    const patch = createTwoFilesPatch(
-      `a/${file.path}`,
-      `b/${file.path}`,
-      file.before,
-      file.after,
-      'base',
-      'head',
-      { context: 3 }
-    )
+    const patch =
+      'patch' in file
+        ? `--- a/${file.path}\n+++ b/${file.path}\n${file.patch}`
+        : createTwoFilesPatch(
+            `a/${file.path}`,
+            `b/${file.path}`,
+            file.before,
+            file.after,
+            'base',
+            'head',
+            { context: 3 }
+          )
     const section =
       patch.length > MAX_FILE_CHARS
         ? `${patch.slice(0, MAX_FILE_CHARS)}\n... (file diff truncated)`
