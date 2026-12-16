@@ -80,6 +80,11 @@ export function ReviewDetail({
   const [explainProgress, setExplainProgress] = useState('')
   const [filter, setFilter] = useState<StatusFilter>('all')
   const [tab, setTab] = useState<Tab>('review')
+  const [selectedDrafts, setSelectedDrafts] = useState<GitHubReviewDraft[]>([])
+  const [submittingReview, setSubmittingReview] = useState(false)
+  useEffect(() => {
+    setSelectedDrafts([])
+  }, [prId, pr?.headCommit])
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
   const [pinnedChange, setPinnedChange] = useState<PinnedChange | null>(null)
   const [openCodeHandoffs, setOpenCodeHandoffs] = useState<OpenCodeHandoff[]>([])
@@ -426,6 +431,19 @@ export function ReviewDetail({
   // Reflect an in-progress review even after remounting: the local flag is lost
   // on navigation, but the PR's persisted status tells us it's still running.
   const isReviewing = reviewing || pr?.reviewStatus === 'reviewing'
+  const drafts =
+    github && pr?.status === 'active' && review?.prId === pr.id
+      ? review.findings.flatMap(inlineReviewDraft).map(({ finding, draft }) => ({
+          finding,
+          draft,
+          toggle: () =>
+            setSelectedDrafts((current) =>
+              current.some((d) => d.findingId === finding.id)
+                ? current.filter((d) => d.findingId !== finding.id)
+                : [...current, draft]
+            )
+        }))
+      : []
 
   return (
     <div className="review">
@@ -534,7 +552,11 @@ export function ReviewDetail({
             <GitHubReviewForm
               key={`${pr.id}:${pr.headCommit}`}
               pr={pr}
-              findings={review?.prId === pr.id ? review.findings : []}
+              drafts={drafts}
+              selected={selectedDrafts}
+              setSelected={setSelectedDrafts}
+              busy={submittingReview}
+              setBusy={setSubmittingReview}
               own={pr.author.toLowerCase() === myIdentity.toLowerCase()}
               onSubmitted={load}
             />
@@ -767,6 +789,9 @@ export function ReviewDetail({
                 {items.map((f) => (
                   <FindingCard
                     github={github}
+                    queued={selectedDrafts.some((d) => d.findingId === f.id)}
+                    reviewBusy={submittingReview}
+                    onToggleReview={drafts.find(({ finding }) => finding.id === f.id)?.toggle}
                     key={f.id}
                     finding={f}
                     model={defaultModel}
@@ -1183,43 +1208,50 @@ function threadStateClass(status: string | null): string {
   }
 }
 
+function inlineReviewDraft(f: Finding) {
+  if (
+    f.status === 'dismissed' ||
+    f.status === 'posted' ||
+    f.comment?.status !== 'draft' ||
+    !f.filePath ||
+    !f.line ||
+    !f.comment.draftText.trim()
+  )
+    return []
+  const draft = {
+    findingId: f.id,
+    path: f.filePath.replace(/^\/+/, ''),
+    line: f.line,
+    body: f.comment.draftText.trim()
+  }
+  return [{ finding: f, draft }]
+}
+
 function GitHubReviewForm({
   pr,
-  findings,
+  drafts,
+  selected,
+  setSelected,
+  busy,
+  setBusy,
   own,
   onSubmitted
 }: {
   pr: PullRequest
-  findings: Finding[]
+  drafts: { finding: Finding; draft: GitHubReviewDraft; toggle: () => void }[]
+  selected: GitHubReviewDraft[]
+  setSelected: (drafts: GitHubReviewDraft[]) => void
+  busy: boolean
+  setBusy: (busy: boolean) => void
   own: boolean
   onSubmitted: () => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const [event, setEvent] = useState<GitHubReviewEvent>('COMMENT')
   const [body, setBody] = useState('')
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
   const [warning, setWarning] = useState<string | null>(null)
-  const [selected, setSelected] = useState<GitHubReviewDraft[]>([])
-  const drafts = findings.flatMap((f) => {
-    if (
-      f.status === 'dismissed' ||
-      f.status === 'posted' ||
-      f.comment?.status !== 'draft' ||
-      !f.filePath ||
-      !f.line ||
-      !f.comment.draftText.trim()
-    )
-      return []
-    const draft = {
-      findingId: f.id,
-      path: f.filePath.replace(/^\/+/, ''),
-      line: f.line,
-      body: f.comment.draftText.trim()
-    }
-    return [{ finding: f, draft }]
-  })
   const changed = selected.some(
     (s) =>
       !drafts.some(
@@ -1264,13 +1296,13 @@ function GitHubReviewForm({
           className="btn"
           disabled={busy}
           onClick={() => {
-            setSelected([])
             setError('')
             setOpen(!open)
           }}
         >
-          {open ? 'Cancel' : 'Submit GitHub review…'}
+          {open ? 'Hide review' : 'Submit GitHub review…'}
         </button>
+        {selected.length > 0 && <span className="muted small">{count} queued</span>}
         {url && (
           <a href={url} target="_blank" rel="noreferrer">
             View submitted review
@@ -1286,19 +1318,13 @@ function GitHubReviewForm({
           </span>
           {drafts.length > 0 && (
             <div className="github-review-drafts">
-              {drafts.map(({ finding, draft }) => (
+              {drafts.map(({ finding, draft, toggle }) => (
                 <label key={finding.id}>
                   <input
                     type="checkbox"
                     disabled={busy}
                     checked={selected.some((s) => s.findingId === finding.id)}
-                    onChange={(e) =>
-                      setSelected(
-                        e.target.checked
-                          ? [...selected, draft]
-                          : selected.filter((s) => s.findingId !== finding.id)
-                      )
-                    }
+                    onChange={toggle}
                   />
                   <span>
                     <strong>

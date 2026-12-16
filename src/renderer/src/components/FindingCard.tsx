@@ -11,6 +11,9 @@ import { Markdown } from './Markdown'
 
 interface Props {
   github: boolean
+  queued: boolean
+  reviewBusy: boolean
+  onToggleReview?: () => void
   finding: Finding
   model: string
   onChanged: () => Promise<void> | void
@@ -89,6 +92,9 @@ const THREAD_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
 
 export function FindingCard({
   github,
+  queued,
+  reviewBusy,
+  onToggleReview,
   finding,
   model,
   onChanged,
@@ -948,6 +954,24 @@ export function FindingCard({
             <button className="btn" onClick={draft} disabled={busy !== null || posted}>
               {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
             </button>
+            {github && !posted && (
+              <button
+                className="btn"
+                onClick={onToggleReview}
+                disabled={busy !== null || reviewBusy || !onToggleReview || (dirty && !queued)}
+                title={
+                  queued
+                    ? 'Remove this draft without deleting it'
+                    : !finding.filePath || !finding.line
+                      ? 'Reviews require a changed file and line'
+                      : !onToggleReview || dirty
+                        ? 'Save an inline draft on an open or accepted finding first'
+                        : 'Queue this draft locally without posting it'
+                }
+              >
+                {queued ? 'Remove from review' : 'Add to review'}
+              </button>
+            )}
             <button
               className="btn primary"
               onClick={post}
@@ -956,17 +980,25 @@ export function FindingCard({
                 !finding.comment ||
                 posted ||
                 dirty ||
-                (github && !finding.filePath)
+                (github && (!finding.filePath || queued || reviewBusy))
               }
               title={
-                dirty
-                  ? 'Save your edits before posting'
-                  : github && !finding.filePath
-                    ? 'Inline comments require a changed file'
-                    : undefined
+                github && queued
+                  ? 'Remove from review before posting separately'
+                  : dirty
+                    ? 'Save your edits before posting'
+                    : github && !finding.filePath
+                      ? 'Inline comments require a changed file'
+                      : undefined
               }
             >
-              {busy === 'post' ? '…' : posted ? 'Posted' : `Post to ${providerName}`}
+              {busy === 'post'
+                ? '…'
+                : posted
+                  ? 'Posted'
+                  : github
+                    ? 'Post now'
+                    : `Post to ${providerName}`}
             </button>
             <span className="spacer" />
             <button

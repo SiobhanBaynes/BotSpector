@@ -24,15 +24,17 @@ Copilot selects the review backend, not a GitHub repository connection.
   comment, since GitHub does not thread general comments. Both require
   **Pull requests: Read and write**. Reading discussions, explaining comments
   and creating local findings only require read access.
-  With write access, **Post to GitHub** sends a saved draft to the finding's
+  With write access, **Post now** immediately sends a saved draft to the finding's
   line (or file if no line is specified). BotSpector checks the reviewed commit
   and diff first. Re-review if the head changed or the finding predates commit
   tracking. Findings without a changed file cannot be posted inline. Use
   **Resolve** or **Reopen** in Comments to change an inline conversation's
   status. Checking a fix with Copilot does not resolve it automatically.
   **Submit GitHub review** lets you comment, approve or request changes.
-  Save drafts on the finding cards, then tick the inline comments you want
-  to send with your summary. Check their text, locations and the commit
+  Choose **Add to review** on a saved inline draft to queue it locally, or
+  tick it in the review form. **Remove from review** keeps the draft.
+  The selection lasts while you have that PR and commit open.
+  Check the selected comments, locations and commit
   before confirming. GitHub receives one review. Unchecked drafts stay local;
   file-only comments must be posted individually. On your own PRs and drafts
   you can only comment. OpenCode handoffs are not yet available for GitHub.
