@@ -61,6 +61,7 @@ export const IPC = {
   prSetGitHubThreadStatus: 'pr:setGitHubThreadStatus',
   prGetChangedFiles: 'pr:getChangedFiles',
   prGetFileDiff: 'pr:getFileDiff',
+  prLocateFindingLines: 'pr:locateFindingLines',
   prFetchImage: 'pr:fetchImage',
   // main -> renderer progress event
   prReviewProgress: 'pr:reviewProgress',

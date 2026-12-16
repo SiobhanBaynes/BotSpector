@@ -8,11 +8,14 @@ import type {
   ResolutionAssessment
 } from '../../../shared/types'
 import { Markdown } from './Markdown'
+import { needsFindingLine } from '../../../shared/types'
 
 interface Props {
   github: boolean
   queued: boolean
   reviewBusy: boolean
+  locating: boolean
+  locationError?: string
   onToggleReview?: () => void
   onPickLine: (finding: Finding) => void
   finding: Finding
@@ -95,6 +98,8 @@ export function FindingCard({
   github,
   queued,
   reviewBusy,
+  locating,
+  locationError,
   onToggleReview,
   onPickLine,
   finding,
@@ -113,7 +118,6 @@ export function FindingCard({
   const [commentText, setCommentText] = useState(finding.comment?.draftText ?? '')
   const [customRefinement, setCustomRefinement] = useState('')
   const [code, setCode] = useState<CodeSnippet | null>(null)
-  const [locationError, setLocationError] = useState('')
   const [showCode, setShowCode] = useState(false)
   const [resolution, setResolution] = useState<ResolutionAssessment | null>(null)
   const [openCodeNote, setOpenCodeNote] = useState<string | null>(null)
@@ -203,19 +207,10 @@ export function FindingCard({
     })
   }
 
-  async function locateLine(): Promise<void> {
-    await withBusy('locate', async () => {
-      setLocationError('')
-      const res = await window.api.locateFindingLine(finding.id, null, currentHeadCommit, model)
-      if (!res.ok) {
-        setLocationError(res.error)
-        return
-      }
-      setCode(null)
-      setShowCode(false)
-      await onChanged()
-    })
-  }
+  useEffect(() => {
+    setCode(null)
+    setShowCode(false)
+  }, [finding.line, finding.anchorCommit])
 
   async function viewCode(): Promise<void> {
     if (showCode) {
@@ -417,10 +412,7 @@ export function FindingCard({
   const posted =
     finding.comment?.status === 'posted' && (github || finding.comment.adoThreadId !== null)
   const olderLocation = !!finding.filePath && finding.anchorCommit !== currentHeadCommit
-  const needsLocation =
-    (!finding.line || olderLocation) &&
-    finding.comment?.status !== 'posted' &&
-    finding.status !== 'posted'
+  const needsLocation = needsFindingLine(finding, currentHeadCommit)
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
   const providerName = github ? 'GitHub' : 'Azure DevOps'
   const statusOptions = github
@@ -493,36 +485,32 @@ export function FindingCard({
             <div className="finding-loc mono small">
               {finding.filePath}
               {finding.line ? `:${finding.line}` : ''}
-              {needsLocation && (
-                <div className="ado-panel-row">
-                  <span className="muted">
-                    {locationError ||
-                      (olderLocation
-                        ? 'From an earlier review. Check the location against the latest diff.'
-                        : github
-                          ? 'No line identified. Add to review needs a line.'
-                          : 'No line identified.')}
-                  </span>
-                  <button
-                    className="btn small-btn"
-                    disabled={!!busy || reviewBusy}
-                    onClick={locateLine}
-                  >
-                    {busy === 'locate'
-                      ? 'Locating…'
-                      : olderLocation
-                        ? 'Locate in latest diff'
-                        : 'Locate line'}
-                  </button>
-                  <button
-                    className="btn small-btn"
-                    disabled={!!busy || reviewBusy || dirty}
-                    title={dirty ? 'Save edits before switching tabs' : undefined}
-                    onClick={() => onPickLine(finding)}
-                  >
-                    Choose in Files
-                  </button>
-                </div>
+              {locating ? (
+                <span className="muted" role="status">
+                  {' '}
+                  · Checking the latest diff…
+                </span>
+              ) : (
+                needsLocation && (
+                  <div className="ado-panel-row">
+                    <span className="muted">
+                      {locationError ||
+                        (olderLocation
+                          ? 'No matching line in the latest diff.'
+                          : github
+                            ? 'File-level comment. Choose a line to include it in a review.'
+                            : 'No specific line found.')}
+                    </span>
+                    <button
+                      className="btn small-btn"
+                      disabled={!!busy || reviewBusy || dirty}
+                      title={dirty ? 'Save edits before switching tabs' : undefined}
+                      onClick={() => onPickLine(finding)}
+                    >
+                      Choose in Files
+                    </button>
+                  </div>
+                )
               )}
             </div>
           )}
@@ -1016,7 +1004,7 @@ export function FindingCard({
                   queued
                     ? 'Remove this draft without deleting it'
                     : olderLocation
-                      ? 'Locate this finding in the latest diff first'
+                      ? 'This comment needs a line in the latest diff'
                       : !finding.filePath || !finding.line
                         ? 'Reviews require a changed file and line'
                         : !onToggleReview || dirty
@@ -1033,13 +1021,14 @@ export function FindingCard({
               disabled={
                 busy !== null ||
                 !finding.comment ||
+                locating ||
                 posted ||
                 dirty ||
                 (github && (!finding.filePath || olderLocation || queued || reviewBusy))
               }
               title={
                 github && olderLocation
-                  ? 'Locate this finding in the latest diff first'
+                  ? 'This comment needs a line in the latest diff'
                   : github && queued
                     ? 'Remove from review before posting separately'
                     : dirty

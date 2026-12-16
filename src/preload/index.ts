@@ -10,6 +10,7 @@ import type {
   DeviceCodeInfo,
   FileDiff,
   Finding,
+  FindingLocation,
   FindingStatus,
   FindingThreadResolutionResult,
   GitHubReviewDraft,
@@ -221,13 +222,10 @@ const api = {
     ipcRenderer.invoke(IPC.findingExplain, findingId, model),
   getFindingCode: (findingId: number): Promise<IpcResult<CodeSnippet | null>> =>
     ipcRenderer.invoke(IPC.findingGetCode, findingId),
-  locateFindingLine: (
-    findingId: number,
-    line: number | null,
-    head: string,
-    model?: string
-  ): Promise<IpcResult<number>> =>
-    ipcRenderer.invoke(IPC.findingLocateLine, findingId, line, head, model),
+  locateFindingLines: (prId: number, head: string): Promise<IpcResult<FindingLocation[]>> =>
+    ipcRenderer.invoke(IPC.prLocateFindingLines, prId, head),
+  locateFindingLine: (findingId: number, line: number, head: string): Promise<IpcResult<number>> =>
+    ipcRenderer.invoke(IPC.findingLocateLine, findingId, line, head),
   draftComment: (findingId: number, model?: string): Promise<IpcResult<string>> =>
     ipcRenderer.invoke(IPC.findingDraftComment, findingId, model),
   refineComment: (

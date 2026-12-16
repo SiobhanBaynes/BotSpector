@@ -135,6 +135,22 @@ export interface Finding {
   contributors: string[]
 }
 
+export function needsFindingLine(finding: Finding, head: string): boolean {
+  return (
+    !!finding.filePath &&
+    (!finding.line || finding.anchorCommit !== head) &&
+    finding.status !== 'posted' &&
+    finding.status !== 'dismissed' &&
+    finding.comment?.status !== 'posted'
+  )
+}
+
+export interface FindingLocation {
+  id: number
+  line: number | null
+  error?: string
+}
+
 export interface CommentReply {
   author: string
   text: string

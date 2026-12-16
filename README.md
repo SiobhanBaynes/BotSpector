@@ -13,13 +13,11 @@ checks code-specific findings against the reviewed commit. If a line is
 missing or invalid, Copilot can make a follow-up request to locate it.
 File-wide findings can stay unanchored.
 
-On an unposted finding with a file but no line, **Locate line** asks Copilot
-to find the line without rerunning the review. Or use **Choose in Files**
-and click an underlined line number. Both save the location locally, keep
-your draft and post nothing. Reviews from different models keep their own
-findings. For an older finding, use **Locate in latest diff** or **Choose in
-Files** to check the current code without rerunning the review. This updates
-the comment location, not the original review or its sign-off.
+When you open a PR or its head changes, BotSpector automatically checks
+missing or outdated lines on open and accepted findings, including those
+kept from earlier reviews. This can use additional Copilot requests.
+It keeps your drafts and never posts or signs off a review. If no reliable
+match is found, **Choose in Files** lets you pick a line yourself.
 
 ## How it works
 
@@ -41,7 +39,7 @@ Copilot selects the review backend, not a GitHub repository connection.
   and creating local findings only require read access.
   With write access, **Post now** immediately sends a saved draft to the finding's
   line (or file if no line is specified). BotSpector checks the reviewed commit
-  and diff first. Refresh and locate the line again if the head changed.
+  and diff first. Refresh the PR if the head changed.
   Findings without a changed file cannot be posted inline. Use
   **Resolve** or **Reopen** in Comments to change an inline conversation's
   status. Checking a fix with Copilot does not resolve it automatically.

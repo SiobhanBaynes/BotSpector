@@ -16,7 +16,7 @@ import type {
   ReviewSummary,
   Skill
 } from '../../../shared/types'
-import { FINDING_BUCKETS } from '../../../shared/types'
+import { FINDING_BUCKETS, needsFindingLine } from '../../../shared/types'
 import { FindingCard } from '../components/FindingCard'
 import { Markdown } from '../components/Markdown'
 import { FilesTab, type FileRequest } from './FilesTab'
@@ -82,6 +82,10 @@ export function ReviewDetail({
   const [tab, setTab] = useState<Tab>('review')
   const [selectedDrafts, setSelectedDrafts] = useState<GitHubReviewDraft[]>([])
   const [submittingReview, setSubmittingReview] = useState(false)
+  const [locationChecks, setLocationChecks] = useState<
+    Record<number, { head: string; error?: string }>
+  >({})
+  const [locating, setLocating] = useState(false)
   useEffect(() => {
     setSelectedDrafts([])
   }, [prId, pr?.headCommit])
@@ -450,6 +454,54 @@ export function ReviewDetail({
   // Reflect an in-progress review even after remounting: the local flag is lost
   // on navigation, but the PR's persisted status tells us it's still running.
   const isReviewing = reviewing || pr?.reviewStatus === 'reviewing'
+  useEffect(() => {
+    if (
+      locating ||
+      isReviewing ||
+      pr?.status !== 'active' ||
+      !pr.headCommit ||
+      review?.prId !== prId
+    )
+      return
+    const head = pr.headCommit
+    const pending = review.findings.filter(
+      (f) => needsFindingLine(f, head) && locationChecks[f.id]?.head !== head
+    )
+    if (!pending.length) return
+    setLocating(true)
+    async function locate(): Promise<void> {
+      try {
+        const result = await window.api.locateFindingLines(prId, head)
+        const checks: typeof locationChecks = {}
+        for (const { id } of pending)
+          checks[id] = { head, error: result.ok ? undefined : result.error }
+        if (result.ok) {
+          const locations = new Map(result.data.map((item) => [item.id, item]))
+          for (const { id, error } of result.data) checks[id] = { head, error }
+          setReview((current) => {
+            if (current?.prId !== prId) return current
+            return {
+              ...current,
+              findings: current.findings.map((f) => {
+                const line = locations.get(f.id)?.line
+                return line && needsFindingLine(f, head) ? { ...f, line, anchorCommit: head } : f
+              })
+            }
+          })
+        }
+        setLocationChecks((current) => ({ ...current, ...checks }))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        setLocationChecks((current) => ({
+          ...current,
+          ...Object.fromEntries(pending.map((f) => [f.id, { head, error: message }]))
+        }))
+      } finally {
+        setLocating(false)
+      }
+    }
+    void locate()
+  }, [isReviewing, locating, locationChecks, pr, prId, review])
   const drafts =
     github && pr?.status === 'active' && review?.prId === pr.id
       ? review.findings
@@ -812,6 +864,12 @@ export function ReviewDetail({
                 {items.map((f) => (
                   <FindingCard
                     github={github}
+                    locating={
+                      locating &&
+                      needsFindingLine(f, pr?.headCommit ?? '') &&
+                      locationChecks[f.id]?.head !== pr?.headCommit
+                    }
+                    locationError={locationChecks[f.id]?.error}
                     onPickLine={({ id, publicId, filePath }) => {
                       if (!filePath) return
                       setFileRequest({

@@ -3,6 +3,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { diffLines } from 'diff'
 import { join } from 'path'
 import { IPC } from '../shared/ipc'
+import { needsFindingLine } from '../shared/types'
 import type {
   PrCommentThread,
   PrThreadId,
@@ -13,6 +14,7 @@ import type {
   DeviceCodeInfo,
   FileDiff,
   Finding,
+  FindingLocation,
   FindingStatus,
   FindingThreadResolutionResult,
   GitHubReviewDraft,
@@ -885,6 +887,8 @@ export function registerIpcHandlers(): void {
   )
 
   const postingFindings = new Set<number>()
+  // File-wide findings should not trigger another Copilot call on every draft edit or reopen.
+  const checkedLines = new Map<number, string>()
   const submittingReviews = new Set<number>()
   handlePullRequest(
     IPC.prSubmitGitHubReview,
@@ -1314,10 +1318,17 @@ export function registerIpcHandlers(): void {
       skill,
       depth
     )
-    repo.createReview(prId, model, findings, raw, headCommit, {
+    const reviewId = repo.createReview(prId, model, findings, raw, headCommit, {
       settings,
       contributedFindings: additions.map((addition) => addition.publicId)
     })
+    // The review pass already checked its own findings. Other models' findings may still need locating.
+    if (findings.some((f) => f.filePath && !f.line)) {
+      for (const f of repo.getReviewForPr(prId)?.findings ?? []) {
+        if (f.reviewId === reviewId && f.anchorCommit === headCommit && !f.line)
+          checkedLines.set(f.id, headCommit)
+      }
+    }
     // Merge this model's contributions into other agents' existing findings.
     repo.applyContributions(prId, model, additions)
     logger.info(
@@ -1979,15 +1990,53 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  handlePullRequest(
+    IPC.prLocateFindingLines,
+    async (_e, prId: number, head: string): Promise<IpcResult<FindingLocation[]>> => {
+      try {
+        const pr = repo.getPullRequest(prId)
+        if (!pr || !head || pr.headCommit !== head)
+          throw new Error('The PR changed. Refresh to load the latest diff.')
+        if (pr.status !== 'active' || pr.reviewStatus === 'reviewing') return ok([])
+        const findings = (repo.getReviewForPr(prId)?.findings ?? []).filter(
+          (f) =>
+            needsFindingLine(f, head) &&
+            checkedLines.get(f.id) !== head &&
+            !postingFindings.has(f.id)
+        )
+        if (!findings.length) return ok([])
+        const model = resolveModel()
+        const github = currentGitHub()?.review(head)
+        const provider = github ?? azureReview(pr.adoPrId, head, buildFileDiff)
+        if (github) await github.getPullRequestContext(pr.adoPrId)
+        const locations: FindingLocation[] = []
+        await mapWithConcurrency(findings, 2, async (finding) => {
+          const { id, filePath } = finding
+          if (!filePath) return
+          try {
+            const diff = await provider.getDiff(filePath)
+            const line = await locateFindingLine(finding, diff, model)
+            const current = repo.getFinding(id)
+            if (!current || !needsFindingLine(current, head) || postingFindings.has(id)) return
+            if (line != null) repo.setFindingLine(id, head, line)
+            checkedLines.set(id, head)
+            locations.push({ id, line })
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logger.warn(`Could not locate finding ${id}`, { error: message })
+            locations.push({ id, line: null, error: message })
+          }
+        })
+        return ok(locations)
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
   handleFinding(
     IPC.findingLocateLine,
-    async (
-      _e,
-      findingId: number,
-      line: number | null,
-      head: string,
-      model?: string
-    ): Promise<IpcResult<number>> => {
+    async (_e, findingId: number, line: number, head: string): Promise<IpcResult<number>> => {
       try {
         const finding = repo.getFinding(findingId)
         if (!finding?.filePath) throw new Error('Select a finding with a file.')
@@ -2003,15 +2052,13 @@ export function registerIpcHandlers(): void {
           ? github.fileDiff(pr.adoPrId, head, path)
           : azureReview(pr.adoPrId, head, buildFileDiff).getDiff(path))
         if (diff.unavailable) throw new Error(diff.unavailable)
-        const anchor =
-          line === null ? await locateFindingLine(finding, diff, resolveModel(model)) : line
-        if (!validFindingLine(diff, anchor))
+        if (!validFindingLine(diff, line))
           throw new Error(
             'No reliable line found. Choose a line in Files or leave the finding unanchored.'
           )
         if (postingFindings.has(findingId)) throw new Error('This finding is being posted.')
-        repo.setFindingLine(findingId, head, anchor)
-        return ok(anchor)
+        repo.setFindingLine(findingId, head, line)
+        return ok(line)
       } catch (error) {
         return fail(error)
       }

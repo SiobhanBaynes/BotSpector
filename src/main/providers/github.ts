@@ -499,7 +499,7 @@ export function githubRepository(token: string, owner: string, repo: string) {
     async getPullRequest(number: number) {
       return mapPullRequest(await get(number))
     },
-    review(expectedHead?: string): ReviewProvider {
+    review(expectedHead?: string): Required<ReviewProvider> {
       let head = ''
       const patches = new Map<string, GitHubFile>()
       async function getDiff(path: string) {
