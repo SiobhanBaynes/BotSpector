@@ -17,6 +17,8 @@ import {
   createReview,
   findingSourceCommit,
   markCommentPosted,
+  markReviewDraftsPosted,
+  validateReviewDrafts,
   upsertComment,
   setReviewStatus,
   updatePullRequestHeadCommit,
@@ -79,6 +81,27 @@ describe('review history persistence', () => {
   afterEach(() => {
     database.close()
     state.database = null
+  })
+
+  it('checks the confirmed drafts and preserves only submitted comments before thread lookup', () => {
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '', 'head')
+    const [first, second] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'First')
+    upsertComment(second.id, 'Second')
+    const draft = { findingId: first.id, path: 'src/example.ts', line: 12, body: 'First' }
+    expect(() => validateReviewDrafts(prId, 'head', [draft, draft])).toThrow('changed')
+    expect(() => validateReviewDrafts(prId, 'head', [{ ...draft, body: 'Edited' }])).toThrow(
+      'changed'
+    )
+    expect(() => validateReviewDrafts(prId + 1, 'head', [draft])).toThrow('changed')
+    expect(() => validateReviewDrafts(prId, 'new', [draft])).toThrow('older commit')
+    expect(validateReviewDrafts(prId, 'head', [draft])).toHaveLength(1)
+    markReviewDraftsPosted([draft])
+    expect(() => validateReviewDrafts(prId, 'head', [draft])).toThrow('changed')
+    expect(getReviewForPr(prId)?.findings.map((f) => f.comment?.status)).toEqual([
+      'posted',
+      'draft'
+    ])
   })
 
   it('keeps the original finding anchor when signing off or reviewing a newer commit', () => {

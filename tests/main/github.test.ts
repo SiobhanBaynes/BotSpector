@@ -105,9 +105,11 @@ describe('GitHub repository access', () => {
         Response.json({ html_url: 'https://github.com/org/one/pull/12#review' })
       )
       const github = githubRepository('test', 'org', 'one')
-      await expect(github.submitReview(12, 'abc', event, ' Review summary ')).resolves.toContain(
-        '#review'
-      )
+      await expect(
+        github.submitReview(12, 'abc', event, ' Review summary ')
+      ).resolves.toMatchObject({
+        url: 'https://github.com/org/one/pull/12#review'
+      })
       const writes = request.mock.calls.filter(([, init]) => init?.method === 'POST')
       expect(writes).toHaveLength(1)
       expect(writes[0][0]).toBe('https://api.github.com/repos/org/one/pulls/12/reviews')
@@ -118,6 +120,71 @@ describe('GitHub repository access', () => {
       })
     }
   )
+
+  const drafts = [
+    { findingId: 1, path: 'a.ts', line: 1, body: 'First' },
+    { findingId: 2, path: 'a.ts', line: 2, body: 'Second' }
+  ]
+  function reviewApi() {
+    return mockApi()
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            filename: 'a.ts',
+            status: 'added',
+            additions: 2,
+            deletions: 0,
+            patch: '@@ -0,0 +1,2 @@\n+one\n+two'
+          }
+        ])
+      )
+      .mockResolvedValueOnce(Response.json(pr))
+  }
+
+  it('sends selected drafts in one review and matches only its threads regardless of order', async () => {
+    const request = reviewApi()
+      .mockResolvedValueOnce(
+        Response.json({ id: 31, html_url: 'https://github.com/org/one/pull/12#review' })
+      )
+      .mockResolvedValueOnce(
+        Response.json([
+          { ...root, pull_request_review_id: 30, body: 'First', line: 1 },
+          { ...root, pull_request_review_id: 31, id: 9, body: 'Second', line: 2 },
+          { ...root, pull_request_review_id: 31, id: 8, body: 'First', original_line: 1 }
+        ])
+      )
+    const github = githubRepository('test', 'org', 'one')
+    const result = await github.submitReview(12, 'abc', 'COMMENT', 'Summary', drafts)
+    expect(await github.reviewThreads(12, result.reviewId, drafts)).toEqual(
+      new Map([
+        [1, 8],
+        [2, 9]
+      ])
+    )
+    const writes = request.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+      commit_id: 'abc',
+      event: 'COMMENT',
+      body: 'Summary',
+      comments: [
+        { path: 'a.ts', line: 1, side: 'RIGHT', body: 'First' },
+        { path: 'a.ts', line: 2, side: 'RIGHT', body: 'Second' }
+      ]
+    })
+  })
+
+  it('rejects the whole review if even one anchor is outside the diff', async () => {
+    const request = reviewApi()
+    await expect(
+      githubRepository('test', 'org', 'one').submitReview(12, 'abc', 'COMMENT', 'Summary', [
+        drafts[0],
+        { ...drafts[1], line: 99 }
+      ])
+    ).rejects.toThrow('Line 99')
+    expect(request.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  })
 
   it('refuses self-approval, missing explanations and stale review submissions before posting', async () => {
     const request = mockApi()

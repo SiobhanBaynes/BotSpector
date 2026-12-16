@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   Comment,
   Finding,
+  GitHubReviewDraft,
   FindingBucket,
   FindingStatus,
   OpenCodeChangedFile,
@@ -1172,6 +1173,46 @@ export function upsertComment(findingId: number, draftText: string): void {
        ON CONFLICT(finding_id) DO UPDATE SET draft_text = excluded.draft_text`
     )
     .run(findingId, draftText)
+}
+
+export function validateReviewDrafts(
+  prId: number,
+  head: string,
+  drafts: GitHubReviewDraft[]
+): Finding[] {
+  const review = getReviewForPr(prId)
+  const seen = new Set<number>()
+  return drafts.map(({ findingId, path, line, body }) => {
+    const finding = review?.findings.find((f) => f.id === findingId)
+    if (
+      seen.has(findingId) ||
+      !finding ||
+      finding.status === 'dismissed' ||
+      finding.status === 'posted' ||
+      finding.comment?.status !== 'draft' ||
+      finding.comment.draftText.trim() !== body ||
+      finding.filePath?.replace(/^\/+/, '') !== path ||
+      finding.line !== line
+    ) {
+      throw new Error('The selected drafts have changed. Refresh and check your selection.')
+    }
+    if (findingSourceCommit(findingId) !== head)
+      throw new Error(
+        `${path}:${line} was reviewed on an older commit. Re-review before submitting.`
+      )
+    seen.add(findingId)
+    return finding
+  })
+}
+
+export function markReviewDraftsPosted(drafts: GitHubReviewDraft[]): void {
+  const db = getDb()
+  db.transaction(() => {
+    for (const draft of drafts) {
+      markCommentPosted(draft.findingId, null)
+      setFindingStatus(draft.findingId, 'posted')
+    }
+  })()
 }
 
 export function markCommentPosted(findingId: number, adoThreadId: number | null): void {

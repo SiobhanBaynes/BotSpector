@@ -3,6 +3,7 @@ import type {
   CopilotModel,
   Finding,
   FindingStatus,
+  GitHubReviewDraft,
   GitHubReviewEvent,
   OpenCodeHandoff,
   PostedComment,
@@ -531,8 +532,9 @@ export function ReviewDetail({
 
           {github && pr.status === 'active' && (
             <GitHubReviewForm
-              key={pr.headCommit}
+              key={`${pr.id}:${pr.headCommit}`}
               pr={pr}
+              findings={review?.prId === pr.id ? review.findings : []}
               own={pr.author.toLowerCase() === myIdentity.toLowerCase()}
               onSubmitted={load}
             />
@@ -1183,10 +1185,12 @@ function threadStateClass(status: string | null): string {
 
 function GitHubReviewForm({
   pr,
+  findings,
   own,
   onSubmitted
 }: {
   pr: PullRequest
+  findings: Finding[]
   own: boolean
   onSubmitted: () => void
 }): JSX.Element {
@@ -1196,6 +1200,34 @@ function GitHubReviewForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
+  const [warning, setWarning] = useState<string | null>(null)
+  const [selected, setSelected] = useState<GitHubReviewDraft[]>([])
+  const drafts = findings.flatMap((f) => {
+    if (
+      f.status === 'dismissed' ||
+      f.status === 'posted' ||
+      f.comment?.status !== 'draft' ||
+      !f.filePath ||
+      !f.line ||
+      !f.comment.draftText.trim()
+    )
+      return []
+    const draft = {
+      findingId: f.id,
+      path: f.filePath.replace(/^\/+/, ''),
+      line: f.line,
+      body: f.comment.draftText.trim()
+    }
+    return [{ finding: f, draft }]
+  })
+  const changed = selected.some(
+    (s) =>
+      !drafts.some(
+        ({ draft: d }) =>
+          d.findingId === s.findingId && d.path === s.path && d.line === s.line && d.body === s.body
+      )
+  )
+  const count = `${selected.length} inline comment${selected.length === 1 ? '' : 's'}`
   const actions: Record<GitHubReviewEvent, string> = {
     COMMENT: 'Comment',
     APPROVE: 'Approve',
@@ -1205,19 +1237,21 @@ function GitHubReviewForm({
   async function submit(): Promise<void> {
     if (
       !window.confirm(
-        `${actions[event]} on ${pr.url} at ${pr.headCommit.slice(0, 8)}?\n\n${body.trim()}`
+        `${actions[event]} on ${pr.url} at ${pr.headCommit.slice(0, 8)} with ${count}?\n\n${body.trim()}`
       )
     )
       return
     setBusy(true)
     setError('')
-    const result = await window.api.submitGitHubReview(pr.id, pr.headCommit, event, body)
+    const result = await window.api.submitGitHubReview(pr.id, pr.headCommit, event, body, selected)
     setBusy(false)
     if (!result.ok) {
       setError(result.error)
       return
     }
-    setUrl(result.data)
+    setUrl(result.data.url)
+    setWarning(result.data.warning)
+    setSelected([])
     setOpen(false)
     setBody('')
     setEvent('COMMENT')
@@ -1226,7 +1260,15 @@ function GitHubReviewForm({
   return (
     <div className="ado-panel">
       <div className="ado-panel-row">
-        <button className="btn" disabled={busy} onClick={() => setOpen(!open)}>
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={() => {
+            setSelected([])
+            setError('')
+            setOpen(!open)
+          }}
+        >
           {open ? 'Cancel' : 'Submit GitHub review…'}
         </button>
         {url && (
@@ -1235,8 +1277,50 @@ function GitHubReviewForm({
           </a>
         )}
       </div>
+      {warning && <div className="banner warn">{warning}</div>}
       {open && (
         <>
+          <span className="muted small">
+            Select saved inline drafts to include. Unchecked drafts stay local. Post file-only
+            comments individually.
+          </span>
+          {drafts.length > 0 && (
+            <div className="github-review-drafts">
+              {drafts.map(({ finding, draft }) => (
+                <label key={finding.id}>
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={selected.some((s) => s.findingId === finding.id)}
+                    onChange={(e) =>
+                      setSelected(
+                        e.target.checked
+                          ? [...selected, draft]
+                          : selected.filter((s) => s.findingId !== finding.id)
+                      )
+                    }
+                  />
+                  <span>
+                    <strong>
+                      {finding.bucket} · {finding.title}
+                    </strong>
+                    <span className="mono muted small">
+                      {draft.path}:{draft.line}
+                    </span>
+                    <span className="reply-text">{draft.body}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+          {changed && (
+            <div className="banner warn">
+              Selected drafts changed.{' '}
+              <button className="btn" disabled={busy} onClick={() => setSelected([])}>
+                Clear selection
+              </button>
+            </div>
+          )}
           <div className="ado-panel-row">
             <select
               aria-label="GitHub review action"
@@ -1253,11 +1337,11 @@ function GitHubReviewForm({
                 Request changes
               </option>
             </select>
-            <span className="muted small">
-              {commentOnly
-                ? 'Only comments are available on your own PRs and drafts.'
-                : 'Only the summary below will be submitted. Finding drafts stay local.'}
-            </span>
+            {commentOnly && (
+              <span className="muted small">
+                Only comments are available on your own PRs and drafts.
+              </span>
+            )}
           </div>
           <textarea
             className="comment-editor"
@@ -1274,12 +1358,16 @@ function GitHubReviewForm({
               className="btn primary"
               disabled={
                 busy ||
+                changed ||
+                pr.reviewStatus === 'reviewing' ||
                 (event !== 'APPROVE' && !body.trim()) ||
                 (commentOnly && event !== 'COMMENT')
               }
               onClick={() => void submit()}
             >
-              {busy ? 'Submitting…' : `${actions[event]} on GitHub`}
+              {busy
+                ? 'Submitting…'
+                : `${actions[event]} on GitHub${selected.length ? ` (${count})` : ''}`}
             </button>
           </div>
         </>

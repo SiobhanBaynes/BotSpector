@@ -61,6 +61,18 @@ export interface Settings {
 
 export type GitHubReviewEvent = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'
 
+export interface GitHubReviewDraft {
+  findingId: number
+  path: string
+  line: number
+  body: string
+}
+
+export interface GitHubReviewResult {
+  url: string
+  warning: string | null
+}
+
 export interface PullRequest {
   id: number
   adoPrId: number

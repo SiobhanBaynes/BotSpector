@@ -30,10 +30,12 @@ Copilot selects the review backend, not a GitHub repository connection.
   tracking. Findings without a changed file cannot be posted inline. Use
   **Resolve** or **Reopen** in Comments to change an inline conversation's
   status. Checking a fix with Copilot does not resolve it automatically.
-  **Submit GitHub review** lets you comment, approve or request changes. Check
-  the summary and commit before confirming. Only comments are available for
-  your own PRs and drafts. Unposted finding drafts are not included in the
-  summary. OpenCode handoffs are not yet available for GitHub.
+  **Submit GitHub review** lets you comment, approve or request changes.
+  Save drafts on the finding cards, then tick the inline comments you want
+  to send with your summary. Check their text, locations and the commit
+  before confirming. GitHub receives one review. Unchecked drafts stay local;
+  file-only comments must be posted individually. On your own PRs and drafts
+  you can only comment. OpenCode handoffs are not yet available for GitHub.
 - **Azure DevOps** is accessed through the official Microsoft
   [`@azure-devops/mcp`](https://github.com/microsoft/azure-devops-mcp) MCP server,
   spawned by the app and authenticated with a **Personal Access Token (PAT)**.

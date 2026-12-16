@@ -391,7 +391,8 @@ export function FindingCard({
     })
   }
 
-  const posted = finding.comment?.status === 'posted' && finding.comment?.adoThreadId !== null
+  const posted =
+    finding.comment?.status === 'posted' && (github || finding.comment.adoThreadId !== null)
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
   const providerName = github ? 'GitHub' : 'Azure DevOps'
   const statusOptions = github
@@ -774,7 +775,12 @@ export function FindingCard({
                     : 'Comment (draft)'}
               </strong>
 
-              {posted ? (
+              {posted && finding.comment.adoThreadId === null ? (
+                <>
+                  <div className="muted small">Thread not linked. See Comments on the PR.</div>
+                  <div className="reply-text">{finding.comment.draftText}</div>
+                </>
+              ) : posted ? (
                 <>
                   <div className="thread-state">
                     <span

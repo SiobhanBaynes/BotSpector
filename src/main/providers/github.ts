@@ -3,6 +3,7 @@ import { parsePatch } from 'diff'
 import type {
   ChangedFile,
   FileDiff,
+  GitHubReviewDraft,
   GitHubReviewEvent,
   PrComment,
   PrCommentThread,
@@ -34,6 +35,21 @@ type GitHubPR =
   | Awaited<ReturnType<Octokit['pulls']['get']>>['data']
 
 type GitHubFile = Awaited<ReturnType<Octokit['pulls']['listFiles']>>['data'][number]
+
+function commentSide(files: GitHubFile[], path: string, line: number | null): 'LEFT' | 'RIGHT' {
+  const file = files.find((item) => item.filename === path)
+  if (!file) throw new Error(`${path} is not in the current GitHub diff. Nothing was posted.`)
+  const side = file.status === 'removed' ? 'LEFT' : 'RIGHT'
+  if (
+    line != null &&
+    !githubDiff(file).lines.some(
+      (entry) => (side === 'LEFT' ? entry.oldLine : entry.newLine) === line
+    )
+  ) {
+    throw new Error(`Line ${line} is not in the GitHub diff for ${path}. Nothing was posted.`)
+  }
+  return side
+}
 
 interface ReviewThread {
   id: string
@@ -347,12 +363,20 @@ export function githubRepository(token: string, owner: string, repo: string) {
     reply,
     readFile,
     setThreadStatus,
-    async submitReview(pull_number: number, head: string, event: GitHubReviewEvent, body: string) {
+    async submitReview(
+      pull_number: number,
+      head: string,
+      event: GitHubReviewEvent,
+      body: string,
+      drafts: GitHubReviewDraft[] = []
+    ) {
       if (!['COMMENT', 'APPROVE', 'REQUEST_CHANGES'].includes(event)) {
         throw new Error('Choose a valid GitHub review action.')
       }
       if (event !== 'APPROVE' && !body.trim()) throw new Error('Enter a GitHub review message.')
-      const pr = await get(pull_number)
+      const { pr, files } = drafts.length
+        ? await snapshot(pull_number, head)
+        : { pr: await get(pull_number), files: [] }
       if (!head || pr.head.sha !== head)
         throw new Error('The PR changed. Refresh and review the new commit before submitting.')
       if (pr.state !== 'open') throw new Error('This GitHub pull request is no longer open.')
@@ -363,14 +387,41 @@ export function githubRepository(token: string, owner: string, repo: string) {
           throw new Error('GitHub only allows comments on your own pull requests.')
         }
       }
+      const comments = drafts.map(({ path, line, body }) => {
+        if (!Number.isInteger(line) || line < 1 || !body.trim())
+          throw new Error('Choose a saved comment with a line number.')
+        return { path, line, body, side: commentSide(files, path, line) }
+      })
       const { data } = await api.pulls.createReview({
         ...repository,
         pull_number,
         commit_id: head,
         event,
-        body: body.trim() || undefined
+        body: body.trim() || undefined,
+        comments: comments.length ? comments : undefined
       })
-      return data.html_url
+      return { url: data.html_url, reviewId: data.id }
+    },
+    async reviewThreads(pull_number: number, reviewId: number, drafts: GitHubReviewDraft[]) {
+      const comments = await api.paginate(api.pulls.listReviewComments, {
+        ...repository,
+        pull_number,
+        per_page: 100
+      })
+      const roots = comments.filter(
+        (c) => c.pull_request_review_id === reviewId && !c.in_reply_to_id
+      )
+      const threads = new Map<number, number>()
+      for (const draft of drafts) {
+        const index = roots.findIndex(
+          (c) =>
+            c.path === draft.path &&
+            (c.original_line ?? c.line) === draft.line &&
+            c.body.trim() === draft.body
+        )
+        if (index >= 0) threads.set(draft.findingId, roots.splice(index, 1)[0].id)
+      }
+      return threads
     },
     async resolutionPatches(number: number) {
       const { pr, files } = await snapshot(number)
@@ -406,17 +457,7 @@ export function githubRepository(token: string, owner: string, repo: string) {
       if (!path) throw new Error('A GitHub review comment needs a changed file.')
       const { pr, files } = await snapshot(pull_number, expectedHead)
       if (pr.state !== 'open') throw new Error('This GitHub pull request is no longer open.')
-      const file = files.find((item) => item.filename === path)
-      if (!file) throw new Error(`${path} is not in the current GitHub diff. Nothing was posted.`)
-      const side = file.status === 'removed' ? 'LEFT' : 'RIGHT'
-      if (line != null) {
-        const diff = githubDiff(file)
-        if (
-          !diff.lines.some((entry) => (side === 'LEFT' ? entry.oldLine : entry.newLine) === line)
-        ) {
-          throw new Error(`Line ${line} is not in the GitHub diff for ${path}. Nothing was posted.`)
-        }
-      }
+      const side = commentSide(files, path, line)
       const { data } = await api.pulls.createReviewComment({
         ...repository,
         pull_number,

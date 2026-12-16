@@ -15,7 +15,9 @@ import type {
   Finding,
   FindingStatus,
   FindingThreadResolutionResult,
+  GitHubReviewDraft,
   GitHubReviewEvent,
+  GitHubReviewResult,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -880,6 +882,8 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  const postingFindings = new Set<number>()
+  const submittingReviews = new Set<number>()
   handlePullRequest(
     IPC.prSubmitGitHubReview,
     async (
@@ -887,20 +891,69 @@ export function registerIpcHandlers(): void {
       prId: number,
       head: string,
       event: GitHubReviewEvent,
-      body: string
-    ): Promise<IpcResult<string>> => {
+      body: string,
+      drafts: GitHubReviewDraft[]
+    ): Promise<IpcResult<GitHubReviewResult>> => {
+      if (submittingReviews.has(prId)) return fail('A review is already being submitted.')
+      const locked: number[] = []
+      submittingReviews.add(prId)
       try {
         const pr = repo.getPullRequest(prId)
         const github = currentGitHub()
         if (!pr || !github) throw new Error('Select a GitHub pull request.')
         if (pr.headCommit !== head) throw new Error('Refresh the PR before submitting your review.')
-        const url = await github.submitReview(pr.adoPrId, head, event, body)
-        if (event === 'APPROVE' && repo.getPullRequest(prId)?.headCommit === head) {
-          repo.setReviewStatus(prId, 'reviewed')
+        if (pr.reviewStatus === 'reviewing')
+          throw new Error('Wait for the current review to finish.')
+        const findings = drafts.length ? repo.validateReviewDrafts(prId, head, drafts) : []
+        for (const [i, finding] of findings.entries()) {
+          if (postingFindings.has(finding.id))
+            throw new Error('This comment is already being posted.')
+          if (containsInternalFindingNumber(drafts[i].body, finding.publicId)) {
+            throw new Error('Remove internal finding numbers from the comment before posting')
+          }
+          postingFindings.add(finding.id)
+          locked.push(finding.id)
         }
-        return ok(url)
+        const { url, reviewId } = await github.submitReview(pr.adoPrId, head, event, body, drafts)
+        try {
+          // Save the submission before any further requests, even if GitHub delays listing threads.
+          if (drafts.length) {
+            repo.markReviewDraftsPosted(drafts)
+            repo.recomputeReviewStatus(prId)
+          }
+          if (event === 'APPROVE' && repo.getPullRequest(prId)?.headCommit === head) {
+            repo.setReviewStatus(prId, 'reviewed')
+          }
+          if (drafts.length) {
+            const threads = await github.reviewThreads(pr.adoPrId, reviewId, drafts)
+            for (const [i, finding] of findings.entries()) {
+              const threadId = threads.get(finding.id)
+              if (threadId != null) {
+                repo.markCommentPosted(finding.id, threadId)
+                repo.recordPostedComment({
+                  prId,
+                  adoThreadId: threadId,
+                  findingPublicId: finding.publicId,
+                  findingTitle: finding.title,
+                  bucket: finding.bucket,
+                  commentText: drafts[i].body
+                })
+              }
+            }
+            if (threads.size !== drafts.length)
+              throw new Error('Not all comment threads could be linked.')
+          }
+          return ok({ url, warning: null })
+        } catch (error) {
+          const warning = `Review submitted on GitHub. Do not resubmit. Local sync failed: ${error instanceof Error ? error.message : String(error)}`
+          logger.warn(warning)
+          return ok({ url, warning })
+        }
       } catch (error) {
         return fail(error)
+      } finally {
+        submittingReviews.delete(prId)
+        for (const id of locked) postingFindings.delete(id)
       }
     }
   )
@@ -1306,6 +1359,7 @@ export function registerIpcHandlers(): void {
       skillIdArg?: string,
       depthArg?: string
     ): Promise<IpcResult<Review>> => {
+      if (submittingReviews.has(prId)) return fail('Wait for the GitHub submission to finish.')
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
@@ -1323,6 +1377,7 @@ export function registerIpcHandlers(): void {
           })
         }
 
+        if (submittingReviews.has(prId)) return fail('Wait for the GitHub submission to finish.')
         repo.setReviewStatus(prId, 'reviewing')
         send(IPC.prReviewProgress, { prId, message: `Starting ${depth} review…` })
         logger.info(
@@ -1380,6 +1435,7 @@ export function registerIpcHandlers(): void {
           })
         }
 
+        if (submittingReviews.has(prId)) return fail('Wait for the GitHub submission to finish.')
         repo.setReviewStatus(prId, 'reviewing')
         send(IPC.prReviewProgress, {
           prId,
@@ -1969,7 +2025,7 @@ export function registerIpcHandlers(): void {
         if (!finding) throw new Error('Finding not found')
         const model = resolveModel(modelArg)
         const text = await draftComment(finding, model)
-        repo.upsertComment(findingId, text)
+        saveDraft(findingId, text)
         return ok(text)
       } catch (e) {
         return fail(e)
@@ -1991,7 +2047,7 @@ export function registerIpcHandlers(): void {
         if (!finding.comment) throw new Error('Draft a comment before refining it')
         const model = resolveModel(modelArg)
         const text = await refineComment(finding.comment.draftText, instruction, model)
-        repo.upsertComment(findingId, text)
+        saveDraft(findingId, text)
         return ok(text)
       } catch (e) {
         return fail(e)
@@ -2005,7 +2061,7 @@ export function registerIpcHandlers(): void {
       try {
         const finding = repo.getFinding(findingId)
         if (!finding) throw new Error('Finding not found')
-        repo.upsertComment(findingId, text)
+        saveDraft(findingId, text)
         return ok(null)
       } catch (e) {
         return fail(e)
@@ -2091,7 +2147,15 @@ export function registerIpcHandlers(): void {
     }
   )
 
-  const postingFindings = new Set<number>()
+  function saveDraft(findingId: number, text: string): void {
+    if (
+      postingFindings.has(findingId) ||
+      repo.getFinding(findingId)?.comment?.status === 'posted'
+    ) {
+      throw new Error('Cannot edit a comment during or after posting.')
+    }
+    repo.upsertComment(findingId, text)
+  }
   handleFinding(IPC.findingPostComment, async (_e, findingId: number): Promise<IpcResult<null>> => {
     if (postingFindings.has(findingId)) return fail('This comment is already being posted.')
     postingFindings.add(findingId)

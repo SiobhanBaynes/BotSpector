@@ -12,7 +12,9 @@ import type {
   Finding,
   FindingStatus,
   FindingThreadResolutionResult,
+  GitHubReviewDraft,
   GitHubReviewEvent,
+  GitHubReviewResult,
   IpcResult,
   OpenCodeCommitPreview,
   OpenCodeCommitResult,
@@ -128,9 +130,10 @@ const api = {
     prId: number,
     head: string,
     event: GitHubReviewEvent,
-    body: string
-  ): Promise<IpcResult<string>> =>
-    ipcRenderer.invoke(IPC.prSubmitGitHubReview, prId, head, event, body),
+    body: string,
+    drafts: GitHubReviewDraft[]
+  ): Promise<IpcResult<GitHubReviewResult>> =>
+    ipcRenderer.invoke(IPC.prSubmitGitHubReview, prId, head, event, body, drafts),
   setAdoStatus: (
     prId: number,
     status: 'active' | 'abandoned'
