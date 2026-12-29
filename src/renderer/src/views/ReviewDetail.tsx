@@ -23,6 +23,7 @@ import type {
 import {
   FINDING_BUCKETS,
   needsFindingLine,
+  threadIsTerminal,
   unstagedDrafts,
   verifiedFixes
 } from '../../../shared/types'
@@ -472,6 +473,15 @@ export function ReviewDetail({
     const res = await window.api.refreshComments(prId)
     if (res.ok && res.data) setReview(res.data)
     else if (!res.ok) setError(res.error)
+  }
+
+  async function replyToFinding(threadId: number, text: string): Promise<void> {
+    const result = await window.api.replyToPrComment(
+      prId,
+      github ? `inline:${threadId}` : threadId,
+      text
+    )
+    if (!result.ok) throw new Error(result.error)
   }
 
   const allFindings = review?.findings ?? []
@@ -1007,12 +1017,15 @@ export function ReviewDetail({
                 {lastRun.reviewedCommit !== pr?.headCommit ? ' (previous commit)' : ''}
               </strong>
               <FollowUpChecks
+                key={lastRun.id}
                 summary={followUp}
                 findings={allFindings}
                 onOpenFinding={openFinding}
                 fixes={fixes}
                 resolving={resolving}
                 onResolve={resolveVerified}
+                onReply={pr?.status === 'active' && !isReviewing ? replyToFinding : undefined}
+                onReplied={refreshComments}
               />
               <strong>New findings ({newIds.size})</strong>
               {allFindings
@@ -1146,6 +1159,8 @@ function FollowUpChecks({
   onOpenFinding,
   fixes = [],
   resolving,
+  onReply,
+  onReplied,
   onResolve
 }: {
   summary: FollowUpSummary
@@ -1153,8 +1168,34 @@ function FollowUpChecks({
   onOpenFinding: (id: number) => void
   fixes?: Finding[]
   resolving?: boolean
+  onReply?: (threadId: number, text: string) => Promise<void>
+  onReplied?: () => Promise<void>
   onResolve?: (selected: Finding[]) => Promise<void>
 }): JSX.Element {
+  const [reply, setReply] = useState<{ publicId: string; threadId: number; text: string } | null>(
+    null
+  )
+  const [posting, setPosting] = useState(false)
+  const [replyError, setReplyError] = useState('')
+  const [posted, setPosted] = useState<number | null>(null)
+
+  async function postReply(): Promise<void> {
+    if (!onReply || !reply || !reply.text.trim() || posting || resolving) return
+    setPosting(true)
+    setReplyError('')
+    try {
+      await onReply(reply.threadId, reply.text.trim())
+      setPosted(reply.threadId)
+      setReply(null)
+    } catch (error) {
+      setReplyError(error instanceof Error ? error.message : String(error))
+      return
+    } finally {
+      setPosting(false)
+    }
+    await onReplied?.()
+  }
+
   return (
     <div>
       <div className="follow-up-row">
@@ -1162,7 +1203,7 @@ function FollowUpChecks({
         {onResolve && fixes.length > 1 && (
           <button
             className="btn small-btn"
-            disabled={resolving}
+            disabled={resolving || !!reply}
             onClick={() => void onResolve(fixes)}
           >
             Resolve all verified fixes
@@ -1178,6 +1219,12 @@ function FollowUpChecks({
               ? f.comment?.threadId === check.threadId
               : f.title === check.title)
         )
+        const comment = finding?.comment
+        const threadId =
+          onReply && comment?.status === 'posted' && !threadIsTerminal(comment.threadStatus)
+            ? comment.threadId
+            : null
+        const editing = reply?.publicId === check.publicId
         return (
           <div className={`resolution-result ${check.verdict}`} key={check.publicId}>
             <div className="follow-up-row">
@@ -1194,11 +1241,25 @@ function FollowUpChecks({
                 </span>{' '}
                 · {check.title}
               </button>
+              {threadId != null && !editing && (
+                <button
+                  className="btn subtle small-btn"
+                  disabled={resolving || !!reply}
+                  title={`Reply to ${check.publicId} on the PR`}
+                  onClick={() => {
+                    setReplyError('')
+                    setPosted(null)
+                    setReply({ publicId: check.publicId, threadId, text: '' })
+                  }}
+                >
+                  Reply
+                </button>
+              )}
               {onResolve && fix && (
                 <button
                   className="btn small-btn"
                   title={`Resolve ${check.publicId} on the PR`}
-                  disabled={resolving}
+                  disabled={resolving || !!reply}
                   onClick={() => void onResolve([fix])}
                 >
                   Resolve
@@ -1206,6 +1267,61 @@ function FollowUpChecks({
               )}
             </div>
             <p className="resolution-explanation">{check.explanation}</p>
+            {threadId != null && posted === threadId && (
+              <span role="status" className="muted small">
+                Reply posted
+              </span>
+            )}
+            {editing && reply && (
+              <div className="ado-thread-reply">
+                <div className="muted small">Replying to: {comment?.draftText}</div>
+                <textarea
+                  autoFocus
+                  className="comment-editor"
+                  rows={3}
+                  aria-label={`Reply to ${check.publicId}`}
+                  placeholder="Write a reply…"
+                  value={reply.text}
+                  disabled={posting}
+                  onChange={(event) => setReply({ ...reply, text: event.target.value })}
+                />
+                {threadId !== reply.threadId && (
+                  <div role="alert" className="banner err">
+                    This conversation is no longer available for replies.
+                  </div>
+                )}
+                {replyError && (
+                  <div role="alert" className="banner err">
+                    {replyError}
+                  </div>
+                )}
+                <div className="ado-thread-actions">
+                  {!reply.text && (
+                    <button
+                      className="btn subtle small-btn"
+                      onClick={() => setReply({ ...reply, text: check.explanation })}
+                    >
+                      Use explanation
+                    </button>
+                  )}
+                  <span className="spacer" />
+                  <button
+                    className="btn subtle small-btn"
+                    disabled={posting}
+                    onClick={() => setReply(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="btn primary small-btn"
+                    disabled={posting || threadId !== reply.threadId || !reply.text.trim()}
+                    onClick={() => void postReply()}
+                  >
+                    {posting ? 'Posting…' : 'Post reply'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )
       })}
