@@ -1534,14 +1534,6 @@ a {
   opacity: 0.7;
   font-variant-numeric: tabular-nums;
 }
-.btn.active-accept {
-  border-color: var(--ok);
-  color: var(--ok);
-}
-.btn.active-dismiss {
-  border-color: var(--err);
-  color: var(--err);
-}
 .pr-summary {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1666,7 +1658,7 @@ a {
   background: var(--panel-2);
   text-transform: capitalize;
 }
-.status-pill.accepted {
+.status-pill.resolved {
   color: var(--ok);
 }
 .status-pill.dismissed {

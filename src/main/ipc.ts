@@ -1458,6 +1458,7 @@ export function registerIpcHandlers(): void {
     if (!base || !head) throw new Error('Run a full review first to establish a comparison commit.')
     const findings = (repo.getReviewForPr(pr.id)?.findings ?? []).filter(
       (f) =>
+        f.status === 'open' &&
         f.comment?.status === 'posted' &&
         f.comment.threadId != null &&
         !threadIsTerminal(f.comment.threadStatus)
@@ -1822,6 +1823,7 @@ export function registerIpcHandlers(): void {
     IPC.findingSetStatus,
     (_e, findingId: number, status: FindingStatus): IpcResult<null> => {
       try {
+        if (postingFindings.has(findingId)) throw new Error('Wait for posting to finish.')
         repo.setFindingStatus(findingId, status)
         // Triaging a finding may complete (or re-open) the PR's review.
         const prId = repo.getPrIdForFinding(findingId)
@@ -2355,8 +2357,9 @@ export function registerIpcHandlers(): void {
       try {
         const finding = repo.getFinding(findingId)
         if (!finding?.filePath) throw new Error('Select a finding with a file.')
-        if (finding.comment?.status === 'posted' || finding.status === 'posted')
+        if (finding.comment?.status === 'posted')
           throw new Error('Posted comments cannot be moved.')
+        if (finding.status !== 'open') throw new Error('Reopen the finding before moving it.')
         const prId = repo.getPrIdForFinding(findingId)
         const pr = prId == null ? null : repo.getPullRequest(prId)
         if (!pr || !head || head !== pr.headCommit)
@@ -2569,6 +2572,7 @@ export function registerIpcHandlers(): void {
       if (!finding) throw new Error('Finding not found')
       if (!finding.comment) throw new Error('Draft a comment before posting')
       if (finding.comment.status === 'posted') throw new Error('This comment was already posted.')
+      if (finding.status !== 'open') throw new Error('Reopen the finding before posting.')
       if (finding.reviewQueued)
         throw new Error('Remove this draft from the review before posting separately.')
 
@@ -2595,8 +2599,6 @@ export function registerIpcHandlers(): void {
           )
         : await postPullRequestComment(pr.adoPrId, body, finding.filePath, finding.line)
       repo.markCommentPosted(findingId, threadId)
-      repo.setFindingStatus(findingId, 'posted')
-      // Posting responds to a finding, which may complete the PR's review.
       repo.recomputeReviewStatus(pr.id)
       // Posting a comment puts me on the PR as an optional reviewer.
       void ensureSelfReviewer(pr.id)

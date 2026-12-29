@@ -61,7 +61,7 @@ describe('reviewer tool safety', () => {
         filePath: 'ipc.ts',
         line: 12,
         bucket: 'High',
-        status: 'posted',
+        status: 'open',
         comment: null,
         model: 'one',
         contributors: [],

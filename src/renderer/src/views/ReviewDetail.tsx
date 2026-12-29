@@ -183,6 +183,24 @@ export function ReviewDetail({
     [review, openFinding]
   )
 
+  const refreshComments = useCallback(async () => {
+    const res = await window.api.refreshComments(prId)
+    if (!res.ok) {
+      setError(res.error)
+      return
+    }
+    if (res.data) setReview(res.data)
+    const updated = await window.api.getPullRequest(prId)
+    if (!updated.ok) {
+      setError(updated.error)
+      return
+    }
+    if (updated.data) {
+      const { reviewStatus } = updated.data
+      setPr((current) => (current?.id === prId ? { ...current, reviewStatus } : current))
+    }
+  }, [prId])
+
   const load = useCallback(async () => {
     const [prRes, reviewRes, postedRes, historyRes, handoffsRes] = await Promise.all([
       window.api.getPullRequest(prId),
@@ -204,12 +222,9 @@ export function ReviewDetail({
       setReview(reviewRes.data)
       // If any comments were posted, refresh their thread status in the background.
       const hasPosted = reviewRes.data?.findings.some((f) => f.comment?.threadId != null)
-      if (hasPosted) {
-        const refreshed = await window.api.refreshComments(prId)
-        if (refreshed.ok && refreshed.data) setReview(refreshed.data)
-      }
+      if (hasPosted) await refreshComments()
     }
-  }, [prId])
+  }, [prId, refreshComments])
 
   async function pickLine(line: number | null): Promise<void> {
     const finding = fileRequest?.finding
@@ -469,12 +484,6 @@ export function ReviewDetail({
 
   const hasPostedComments = (review?.findings ?? []).some((f) => f.comment?.threadId != null)
 
-  async function refreshComments(): Promise<void> {
-    const res = await window.api.refreshComments(prId)
-    if (res.ok && res.data) setReview(res.data)
-    else if (!res.ok) setError(res.error)
-  }
-
   async function replyToFinding(threadId: number, text: string): Promise<void> {
     const result = await window.api.replyToPrComment(
       prId,
@@ -501,9 +510,8 @@ export function ReviewDetail({
 
   const counts: Record<FindingStatus, number> = {
     open: 0,
-    accepted: 0,
-    dismissed: 0,
-    posted: 0
+    resolved: 0,
+    dismissed: 0
   }
   for (const f of allFindings) counts[f.status]++
 
@@ -1061,22 +1069,16 @@ export function ReviewDetail({
               onClick={() => setFilter('open')}
             />
             <FilterChip
-              label="Accepted"
-              count={counts.accepted}
-              active={filter === 'accepted'}
-              onClick={() => setFilter('accepted')}
+              label="Resolved"
+              count={counts.resolved}
+              active={filter === 'resolved'}
+              onClick={() => setFilter('resolved')}
             />
             <FilterChip
               label="Dismissed"
               count={counts.dismissed}
               active={filter === 'dismissed'}
               onClick={() => setFilter('dismissed')}
-            />
-            <FilterChip
-              label="Posted"
-              count={counts.posted}
-              active={filter === 'posted'}
-              onClick={() => setFilter('posted')}
             />
           </div>
 
@@ -1089,6 +1091,7 @@ export function ReviewDetail({
                 {items.map((f) => (
                   <FindingCard
                     github={github}
+                    fixVerified={fixes.some((fix) => fix.id === f.id)}
                     locating={
                       locating &&
                       needsFindingLine(f, pr?.headCommit ?? '') &&
@@ -1273,6 +1276,9 @@ function FollowUpChecks({
                 </span>{' '}
                 · {check.title}
               </button>
+              {onResolve && finding?.status === 'resolved' && (
+                <span className="status-pill resolved">Resolved</span>
+              )}
               {threadId != null && !editing && (
                 <button
                   className="btn subtle small-btn"
@@ -1785,8 +1791,7 @@ function threadStateClass(status: string | null): string {
 
 function inlineReviewDraft(f: Finding) {
   if (
-    f.status === 'dismissed' ||
-    f.status === 'posted' ||
+    f.status !== 'open' ||
     f.comment?.status !== 'draft' ||
     !f.filePath ||
     !f.line ||

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'async_hooks'
 import { getDb } from './db'
 import { z } from 'zod'
+import { threadIsTerminal } from '../../shared/types'
 import type {
   ChatMessage,
   Comment,
@@ -520,6 +521,20 @@ export function captureReviewedCommit(prId: number): void {
     .run({ prId })
 }
 
+// Posting starts the review but does not close the finding.
+const derivedReviewStatus = `CASE
+  WHEN NOT EXISTS (SELECT 1 FROM reviews r WHERE r.pr_id = pull_requests.id) THEN 'not_reviewed'
+  WHEN NOT EXISTS (
+    SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
+    WHERE r.pr_id = pull_requests.id AND f.status = 'open'
+  ) THEN 'reviewed'
+  WHEN EXISTS (
+    SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
+    LEFT JOIN comments c ON c.finding_id = f.id
+    WHERE r.pr_id = pull_requests.id AND (f.status != 'open' OR c.status = 'posted')
+  ) THEN 'in_progress'
+  ELSE 'review_pending' END`
+
 /**
  * Recover PRs left in the 'reviewing' state by a review that never finished
  * (e.g. the app was quit or the main process restarted mid-review). Runs at
@@ -529,19 +544,7 @@ export function captureReviewedCommit(prId: number): void {
 export function resetStuckReviews(): number {
   const result = getDb()
     .prepare(
-      `UPDATE pull_requests
-       SET review_status = CASE
-         WHEN NOT EXISTS (SELECT 1 FROM reviews r WHERE r.pr_id = pull_requests.id) THEN 'not_reviewed'
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status = 'open'
-         ) THEN 'reviewed'
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status != 'open'
-         ) THEN 'review_pending'
-         ELSE 'in_progress'
-       END
+      `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
        WHERE review_status = 'reviewing'`
     )
     .run()
@@ -555,31 +558,18 @@ export function resetStuckReviews(): number {
  *  - findings, none triaged   -> 'review_pending' (AI reviewed, awaiting your look)
  *  - findings, some triaged   -> 'in_progress'
  *  - findings, all triaged    -> 'reviewed'
- * (Triaged = accepted / dismissed / posted; open = untriaged.)
+ * Open posted findings keep the review in progress until the thread closes.
  */
 export function recomputeReviewStatus(prId: number): ReviewStatus {
   const db = getDb()
-  const hasReview = db.prepare('SELECT 1 FROM reviews WHERE pr_id = ? LIMIT 1').get(prId)
-  if (!hasReview) return 'not_reviewed'
   const row = db
     .prepare(
-      `SELECT
-         COUNT(*) AS total,
-         SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS openCount
-       FROM findings f JOIN reviews r ON r.id = f.review_id
-       WHERE r.pr_id = ?`
+      `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
+       WHERE id = ? AND EXISTS (SELECT 1 FROM reviews WHERE pr_id = pull_requests.id)
+       RETURNING review_status`
     )
-    .get(prId) as { total: number; openCount: number | null }
-  const total = row.total ?? 0
-  const openCount = row.openCount ?? 0
-  let status: ReviewStatus
-  if (total === 0) status = 'reviewed'
-  else if (openCount === total) status = 'review_pending'
-  else if (openCount === 0) status = 'reviewed'
-  else status = 'in_progress'
-  db.prepare('UPDATE pull_requests SET review_status = ? WHERE id = ?').run(status, prId)
-  // Once every finding is triaged (accepted/dismissed/posted), we've signed off
-  // at the current head — re-stamp the review commit so it isn't flagged stale.
+    .get(prId) as { review_status: ReviewStatus } | undefined
+  const status = row?.review_status ?? 'not_reviewed'
   if (status === 'reviewed') captureReviewedCommit(prId)
   return status
 }
@@ -602,18 +592,7 @@ export function getPrIdForFinding(findingId: number): number | null {
 export function recomputeAllReviewStatuses(): void {
   getDb()
     .prepare(
-      `UPDATE pull_requests
-       SET review_status = CASE
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status = 'open'
-         ) THEN 'reviewed'
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status != 'open'
-         ) THEN 'review_pending'
-         ELSE 'in_progress'
-       END
+      `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
        WHERE review_status IN ('reviewed', 'in_progress', 'review_pending')
          AND EXISTS (SELECT 1 FROM reviews r WHERE r.pr_id = pull_requests.id)`
     )
@@ -720,7 +699,7 @@ export function createReview(
            AND id NOT IN (
              SELECT c.finding_id FROM comments c
              WHERE c.finding_id IN (SELECT id FROM findings WHERE review_id = @reviewId)
-               AND c.status = 'posted' AND c.ado_thread_id IS NOT NULL
+               AND c.status = 'posted'
            )
            AND id NOT IN (
              SELECT h.finding_id FROM opencode_handoffs h
@@ -1185,7 +1164,7 @@ export function setFindingLine(findingId: number, head: string, line: number): v
     .prepare(
       `UPDATE findings SET line = @line, anchor_commit = @head
     WHERE id = @findingId AND (line IS NULL OR line <= 0 OR COALESCE(anchor_commit, source_commit, '') != @head)
-    AND status != 'posted'
+    AND status = 'open'
     AND NOT EXISTS (SELECT 1 FROM comments WHERE finding_id = findings.id AND status = 'posted')
     AND EXISTS (SELECT 1 FROM reviews r JOIN pull_requests p ON p.id = r.pr_id
       WHERE r.id = findings.review_id AND p.head_commit = @head)`
@@ -1196,13 +1175,22 @@ export function setFindingLine(findingId: number, head: string, line: number): v
 }
 
 export function setFindingStatus(findingId: number, status: FindingStatus): void {
-  getDb()
+  if (!['open', 'resolved', 'dismissed'].includes(status))
+    throw new Error('Invalid finding status.')
+  const result = getDb()
     .prepare(
       `UPDATE findings SET status = @status,
-    review_queued = CASE WHEN @status IN ('dismissed','posted') THEN 0 ELSE review_queued END
-    WHERE id = @findingId`
+    review_queued = CASE WHEN @status = 'open' THEN review_queued ELSE 0 END
+    WHERE id = @findingId AND NOT EXISTS (
+      SELECT 1 FROM comments WHERE finding_id = @findingId AND status = 'posted'
+      AND (ado_thread_id IS NOT NULL OR @status = 'dismissed')
+    )`
     )
     .run({ status, findingId })
+  if (!result.changes)
+    throw new Error(
+      'Finding unavailable or already posted. Use the conversation status for posted findings.'
+    )
 }
 
 export function setFindingExplanation(findingId: number, explanation: string): void {
@@ -1230,8 +1218,7 @@ export function validateReviewDrafts(
     if (
       seen.has(findingId) ||
       !finding ||
-      finding.status === 'dismissed' ||
-      finding.status === 'posted' ||
+      finding.status !== 'open' ||
       finding.comment?.status !== 'draft' ||
       finding.comment.draftText.trim() !== body ||
       finding.filePath?.replace(/^\/+/, '') !== path ||
@@ -1252,7 +1239,7 @@ export function setReviewQueued(prId: number, ids: number[], queued: boolean): v
   const db = getDb()
   const update = db.prepare(`UPDATE findings SET review_queued = @queued
     WHERE id = @id AND review_id IN (SELECT id FROM reviews WHERE pr_id = @prId)
-      AND (@queued = 0 OR (status IN ('open','accepted') AND line > 0 AND file_path IS NOT NULL
+      AND (@queued = 0 OR (status = 'open' AND line > 0 AND file_path IS NOT NULL
         AND COALESCE(anchor_commit,source_commit) = (SELECT head_commit FROM pull_requests WHERE id = @prId)
         AND EXISTS (SELECT 1 FROM comments c WHERE c.finding_id = findings.id
           AND c.status = 'draft' AND trim(c.draft_text) != '')))`)
@@ -1269,18 +1256,19 @@ export function markReviewDraftsPosted(drafts: GitHubReviewDraft[]): void {
   db.transaction(() => {
     for (const draft of drafts) {
       markCommentPosted(draft.findingId, null)
-      setFindingStatus(draft.findingId, 'posted')
     }
   })()
 }
 
 export function markCommentPosted(findingId: number, threadId: number | null): void {
-  getDb()
-    .prepare(
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare(
       `UPDATE comments SET status = 'posted', posted_at = datetime('now'), ado_thread_id = ?
        WHERE finding_id = ?`
-    )
-    .run(threadId, findingId)
+    ).run(threadId, findingId)
+    db.prepare("UPDATE findings SET status = 'open', review_queued = 0 WHERE id = ?").run(findingId)
+  })()
 }
 
 /** Posted comments linked to a remote conversation. */
@@ -1306,11 +1294,26 @@ export function updateCommentThreadState(
   replyCount: number,
   replies: Array<{ author: string; text: string; date: string | null }> = []
 ): void {
-  getDb()
-    .prepare(
-      'UPDATE comments SET thread_status = ?, reply_count = ?, thread_replies = ? WHERE finding_id = ?'
-    )
-    .run(threadStatus, replyCount, JSON.stringify(replies), findingId)
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare(
+      'UPDATE comments SET thread_status = COALESCE(?,thread_status), reply_count = ?, thread_replies = ? WHERE finding_id = ?'
+    ).run(threadStatus, replyCount, JSON.stringify(replies), findingId)
+    if (!threadStatus) return
+    const status = threadIsTerminal(threadStatus) ? 'resolved' : 'open'
+    const changed = db
+      .prepare(
+        `UPDATE findings SET status = @status WHERE id = @findingId AND status != @status
+    AND EXISTS (SELECT 1 FROM comments WHERE finding_id = @findingId AND status = 'posted' AND ado_thread_id IS NOT NULL)`
+      )
+      .run({ status, findingId })
+    // A remote status change is not a sign-off on any newer commits.
+    if (changed.changes)
+      db.prepare(
+        `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
+    WHERE id = ? AND review_status IN ('reviewed','in_progress','review_pending')`
+      ).run(getPrIdForFinding(findingId))
+  })()
 }
 
 /** PR ids that have at least one posted comment thread. */

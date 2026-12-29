@@ -18,6 +18,10 @@ import {
   findingSourceCommit,
   markCommentPosted,
   markReviewDraftsPosted,
+  updateCommentThreadState,
+  getPullRequest,
+  recomputeReviewStatus,
+  recomputeAllReviewStatuses,
   setFindingLine,
   setFindingStatus,
   setReviewQueued,
@@ -84,6 +88,67 @@ describe('review history persistence', () => {
   afterEach(() => {
     database.close()
     state.database = null
+  })
+
+  it('keeps a verified fix open until its conversation closes, and follows reopening', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001')], '', 'head')
+    const { id } = getReviewForPr(prId)!.findings[0]
+    expect(recomputeReviewStatus(prId)).toBe('review_pending')
+    upsertComment(id, 'Please check this')
+    markCommentPosted(id, 123)
+    expect(recomputeReviewStatus(prId)).toBe('in_progress')
+    expect(() => setFindingStatus(id, 'dismissed')).toThrow('already posted')
+    expect(() => setFindingStatus(id, 'resolved')).toThrow('already posted')
+    createReview(prId, 'model', [], '', 'head', {
+      settings: settings({
+        followUp: {
+          base: 'old',
+          checks: [
+            {
+              publicId: 'F-001',
+              threadId: 123,
+              title: 'Issue',
+              verdict: 'resolved',
+              explanation: 'Fixed'
+            }
+          ]
+        }
+      }),
+      contributedFindings: []
+    })
+    recomputeAllReviewStatuses()
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      status: 'open',
+      comment: { status: 'posted' }
+    })
+    expect(getPullRequest(prId)?.reviewStatus).toBe('in_progress')
+    updatePullRequestHeadCommit(prId, 'newer')
+    updateCommentThreadState(id, 'fixed', 0)
+    expect(getReviewForPr(prId)?.findings[0].status).toBe('resolved')
+    expect(getPullRequest(prId)).toMatchObject({ reviewStatus: 'reviewed', reviewedCommit: 'head' })
+    updateCommentThreadState(id, 'active', 1)
+    expect(getReviewForPr(prId)?.findings[0].status).toBe('open')
+    expect(getPullRequest(prId)?.reviewStatus).toBe('in_progress')
+  })
+
+  it('unqueues resolved drafts and allows them to be reopened', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001')], '', 'head')
+    const { id } = getReviewForPr(prId)!.findings[0]
+    upsertComment(id, 'Draft')
+    setReviewQueued(prId, [id], true)
+    setFindingStatus(id, 'resolved')
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      status: 'resolved',
+      reviewQueued: false
+    })
+    expect(() => setReviewQueued(prId, [id], true)).toThrow('changed')
+    setFindingStatus(id, 'open')
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      status: 'open',
+      comment: { draftText: 'Draft' }
+    })
   })
 
   it('checks the confirmed drafts and preserves only submitted comments before thread lookup', () => {

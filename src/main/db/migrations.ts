@@ -428,6 +428,16 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   },
   (db) => {
     db.exec(`ALTER TABLE findings ADD COLUMN review_queued INTEGER NOT NULL DEFAULT 0`)
+  },
+  // Accepting or posting a concern did not mean it was fixed.
+  (db) => {
+    db.exec(`
+      UPDATE findings SET status = 'open' WHERE status IN ('accepted', 'posted');
+      UPDATE findings SET status = CASE
+        WHEN lower(c.thread_status) IN ('fixed', 'closed', 'wontfix', 'bydesign') THEN 'resolved'
+        ELSE 'open' END, review_queued = 0
+      FROM comments c WHERE c.finding_id = findings.id AND c.status = 'posted';
+    `)
   }
 ]
 

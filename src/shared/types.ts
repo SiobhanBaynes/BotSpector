@@ -4,7 +4,7 @@ export type FindingBucket = 'Blocking' | 'High' | 'Medium' | 'Low' | 'Nit'
 
 export const FINDING_BUCKETS: FindingBucket[] = ['Blocking', 'High', 'Medium', 'Low', 'Nit']
 
-export type FindingStatus = 'open' | 'accepted' | 'dismissed' | 'posted'
+export type FindingStatus = 'open' | 'resolved' | 'dismissed'
 
 export type CommentStatus = 'draft' | 'posted'
 
@@ -181,8 +181,7 @@ export function needsFindingLine(finding: Finding, head: string): boolean {
   return (
     !!finding.filePath &&
     (!finding.line || finding.anchorCommit !== head) &&
-    finding.status !== 'posted' &&
-    finding.status !== 'dismissed' &&
+    finding.status === 'open' &&
     finding.comment?.status !== 'posted'
   )
 }
@@ -289,7 +288,8 @@ export interface FollowUpSummary {
 export function verifiedFixes(run: ReviewSummary, findings: Finding[]): Finding[] {
   const checks = run.settings?.followUp?.checks ?? []
   return findings.filter(
-    ({ publicId, comment }) =>
+    ({ publicId, comment, status }) =>
+      status === 'open' &&
       comment?.status === 'posted' &&
       comment.threadId != null &&
       !threadIsTerminal(comment.threadStatus) &&

@@ -159,7 +159,7 @@ describe('automatic finding locations', () => {
       { ...base, id: 2, anchorCommit: 'head' },
       { ...base, id: 3, line: 1, anchorCommit: 'head' },
       { ...base, id: 4, status: 'dismissed' },
-      { ...base, id: 5, status: 'posted' },
+      { ...base, id: 5, status: 'resolved' },
       { ...base, id: 6, filePath: null }
     ]
     vi.mocked(repo.getReviewForPr, { partial: true }).mockReturnValue({ findings })
@@ -241,7 +241,7 @@ describe('follow-up reviews', () => {
       title: 'Issue',
       description: 'Issue',
       bucket: 'High',
-      status: 'posted',
+      status: threadStatus === 'fixed' ? 'resolved' : 'open',
       filePath: 'a.ts',
       line: 1,
       contributors: [],
@@ -349,6 +349,7 @@ describe('follow-up reviews', () => {
     vi.mocked(repo.getCurrentRepositoryProfile).mockReturnValue(source)
     const findings = repo.getReviewForPr(1)!.findings
     findings[1].comment!.threadStatus = 'active'
+    findings[1].status = 'open'
     const [run] = repo.listReviewSummaries(1)
     const checks = findings.map((f) => ({
       publicId: f.publicId,

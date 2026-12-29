@@ -6,6 +6,14 @@ with a GitHub Copilot–powered agent. Findings are grouped into
 **Blocking / High / Medium / Low / Nit**, each with its own ID and status, and can
 be expanded, explained, drafted into a comment, and posted back to the PR.
 
+## Finding status
+
+Findings start **Open**. Before posting you can **Resolve** a fixed issue or
+**Dismiss** a finding that needs no action. **Reopen** brings either back.
+**Posted** is a separate badge, not a decision. Once linked, a finding follows
+its conversation on GitHub or Azure DevOps. Closing or reopening the thread
+updates the finding. **Fix verified** is a recommendation, not a resolution.
+
 ## Follow-up reviews
 
 On GitHub and Azure DevOps, the review button defaults to **Follow-up review**
@@ -35,7 +43,7 @@ missing or invalid, Copilot can make a follow-up request to locate it.
 File-wide findings can stay unanchored.
 
 When you open a PR or its head changes, BotSpector automatically checks
-missing or outdated lines on open and accepted findings, including those
+missing or outdated lines on open findings, including those
 kept from earlier reviews. This can use additional Copilot requests.
 It keeps your drafts and never posts or signs off a review. If no reliable
 match is found, **Choose in Files** lets you pick a line yourself.
@@ -228,6 +236,3 @@ reused PAT grants access to the new repository.
 
 - The GitHub Copilot endpoints used here are the same ones editors use and are
   undocumented. Keep reviews user-initiated (per-PR) to stay within normal use.
-- Posting a comment currently marks it posted locally. Real Azure DevOps posting
-  is stubbed behind the `ADO_POSTING_ENABLED` flag in `src/main/ipc.ts` and can be
-  wired to the MCP `repo_pull_request_thread_write` (create) tool later.

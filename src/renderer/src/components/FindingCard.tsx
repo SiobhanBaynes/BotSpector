@@ -11,6 +11,7 @@ import { needsFindingLine, threadIsTerminal } from '../../../shared/types'
 
 interface Props {
   github: boolean
+  fixVerified: boolean
   queued: boolean
   reviewBusy: boolean
   locating: boolean
@@ -91,6 +92,7 @@ const THREAD_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
 
 export function FindingCard({
   github,
+  fixVerified,
   queued,
   reviewBusy,
   locating,
@@ -394,8 +396,9 @@ export function FindingCard({
     })
   }
 
-  const posted =
-    finding.comment?.status === 'posted' && (github || finding.comment.threadId !== null)
+  const posted = finding.comment?.status === 'posted'
+  const linked = posted && finding.comment?.threadId != null
+  const open = finding.status === 'open'
   const olderLocation = !!finding.filePath && finding.anchorCommit !== currentHeadCommit
   const needsLocation = needsFindingLine(finding, currentHeadCommit)
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
@@ -426,7 +429,7 @@ export function FindingCard({
     : !prAssessmentIsCurrent
       ? 'PR check stale'
       : prAssessment.verdict === 'resolved'
-        ? 'Resolved on PR'
+        ? 'Fix verified'
         : prAssessment.verdict === 'unresolved'
           ? 'Not resolved on PR'
           : 'PR result unclear'
@@ -452,12 +455,16 @@ export function FindingCard({
         {openCodeHandoff && (
           <span className={`opencode-finding-pill ${fixVerdict ?? 'linked'}`}>{fixLabel}</span>
         )}
-        {prAssessment && (
+        {prAssessment && open && (
           <span
             className={`opencode-finding-pill ${prAssessmentIsCurrent ? prAssessment.verdict : 'stale'}`}
           >
             {prLabel}
           </span>
+        )}
+        {posted && <span className="status-pill posted">Posted</span>}
+        {fixVerified && open && !prAssessment && (
+          <span className="status-pill resolved">Fix verified</span>
         )}
         <span className={`status-pill ${finding.status}`}>{finding.status}</span>
         <button className="expander">{expanded ? '▾' : '▸'}</button>
@@ -794,13 +801,7 @@ export function FindingCard({
 
           {finding.comment && (
             <div className="comment-draft">
-              <strong>
-                {posted
-                  ? `Comment (posted to ${providerName})`
-                  : finding.comment.status === 'posted'
-                    ? 'Comment (marked posted locally)'
-                    : 'Comment (draft)'}
-              </strong>
+              <strong>{posted ? `Comment (posted to ${providerName})` : 'Comment (draft)'}</strong>
 
               {posted && finding.comment.threadId === null ? (
                 <>
@@ -947,87 +948,76 @@ export function FindingCard({
                 {busy === 'opencode-open' ? 'Opening…' : 'Open in OpenCode'}
               </button>
             )}
-            <button className="btn" onClick={draft} disabled={busy !== null || posted}>
-              {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
-            </button>
-            {github && !posted && (
-              <button
-                className="btn"
-                onClick={onToggleReview}
-                disabled={busy !== null || reviewBusy || !onToggleReview || (dirty && !queued)}
-                title={
-                  queued
-                    ? 'Remove this draft without deleting it'
-                    : olderLocation
+            {open && !posted && (
+              <>
+                <button className="btn" onClick={draft} disabled={busy !== null}>
+                  {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
+                </button>
+                {github && (
+                  <button
+                    className="btn"
+                    onClick={onToggleReview}
+                    disabled={busy !== null || reviewBusy || !onToggleReview || (dirty && !queued)}
+                    title={
+                      queued
+                        ? 'Remove this draft without deleting it'
+                        : olderLocation
+                          ? 'This comment needs a line in the latest diff'
+                          : !finding.filePath || !finding.line
+                            ? 'Reviews require a changed file and line'
+                            : !onToggleReview || dirty
+                              ? 'Save an inline draft on an open finding first'
+                              : 'Queue this draft locally without posting it'
+                    }
+                  >
+                    {queued ? 'Remove from review' : 'Add to review'}
+                  </button>
+                )}
+                <button
+                  className="btn primary"
+                  onClick={post}
+                  disabled={
+                    busy !== null ||
+                    !finding.comment ||
+                    locating ||
+                    dirty ||
+                    (github && (!finding.filePath || olderLocation || queued || reviewBusy))
+                  }
+                  title={
+                    github && olderLocation
                       ? 'This comment needs a line in the latest diff'
-                      : !finding.filePath || !finding.line
-                        ? 'Reviews require a changed file and line'
-                        : !onToggleReview || dirty
-                          ? 'Save an inline draft on an open or accepted finding first'
-                          : 'Queue this draft locally without posting it'
-                }
+                      : github && queued
+                        ? 'Remove from review before posting separately'
+                        : dirty
+                          ? 'Save your edits before posting'
+                          : github && !finding.filePath
+                            ? 'Inline comments require a changed file'
+                            : undefined
+                  }
+                >
+                  {busy === 'post' ? '…' : github ? 'Post now' : `Post to ${providerName}`}
+                </button>
+              </>
+            )}
+            <span className="spacer" />
+            {!linked && (
+              <button
+                className="btn subtle"
+                disabled={busy !== null || reviewBusy}
+                onClick={() => setStatus(open ? 'resolved' : 'open')}
               >
-                {queued ? 'Remove from review' : 'Add to review'}
+                {open ? 'Resolve' : 'Reopen'}
               </button>
             )}
-            <button
-              className="btn primary"
-              onClick={post}
-              disabled={
-                busy !== null ||
-                !finding.comment ||
-                locating ||
-                posted ||
-                dirty ||
-                (github && (!finding.filePath || olderLocation || queued || reviewBusy))
-              }
-              title={
-                github && olderLocation
-                  ? 'This comment needs a line in the latest diff'
-                  : github && queued
-                    ? 'Remove from review before posting separately'
-                    : dirty
-                      ? 'Save your edits before posting'
-                      : github && !finding.filePath
-                        ? 'Inline comments require a changed file'
-                        : undefined
-              }
-            >
-              {busy === 'post'
-                ? '…'
-                : posted
-                  ? 'Posted'
-                  : github
-                    ? 'Post now'
-                    : `Post to ${providerName}`}
-            </button>
-            <span className="spacer" />
-            <button
-              className={finding.status === 'accepted' ? 'btn subtle active-accept' : 'btn subtle'}
-              onClick={() => setStatus('accepted')}
-              disabled={busy !== null}
-              title="Mark as accepted"
-            >
-              ✓ Accept
-            </button>
-            <button
-              className={
-                finding.status === 'dismissed' ? 'btn subtle active-dismiss' : 'btn subtle'
-              }
-              onClick={() => setStatus('dismissed')}
-              disabled={busy !== null}
-              title="Dismiss this finding"
-            >
-              ✕ Dismiss
-            </button>
-            <button
-              className="btn subtle"
-              onClick={() => setStatus('open')}
-              disabled={busy !== null || finding.status === 'open'}
-              title="Reset to open"
-            >
-              ↺ Reset
-            </button>
+            {open && !posted && (
+              <button
+                className="btn subtle"
+                disabled={busy !== null || reviewBusy}
+                onClick={() => setStatus('dismissed')}
+              >
+                Dismiss
+              </button>
+            )}
           </div>
         </div>
       )}

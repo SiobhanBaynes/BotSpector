@@ -196,7 +196,7 @@ describe('OpenCode handoff context', () => {
         description: 'Reject malformed values before parsing.',
         filePath: 'src/main.ts',
         line: 42,
-        status: 'posted',
+        status: 'open',
         explanation: null,
         comment: {
           id: 9,
