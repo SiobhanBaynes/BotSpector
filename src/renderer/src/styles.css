@@ -978,8 +978,11 @@ a {
   background: rgba(63, 185, 80, 0.2);
   color: #3fb950;
 }
-.resolution-check {
-  margin-top: 8px;
+.follow-up-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .resolution-result {
   margin-top: 8px;

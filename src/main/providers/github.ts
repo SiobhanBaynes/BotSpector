@@ -722,16 +722,6 @@ export function githubRepository(token: string, owner: string, repo: string) {
       }
       return threads
     },
-    async resolutionPatches(number: number) {
-      const { pr, files } = await snapshot(number)
-      return {
-        head: pr.head.sha,
-        files: files.map((file) => ({
-          path: file.filename,
-          patch: file.patch ?? '(GitHub did not supply a text patch for this file)'
-        }))
-      }
-    },
     async threadStates(number: number) {
       const roots = await inlineThreads(number)
       return Array.from(roots, ([id, thread]) => ({

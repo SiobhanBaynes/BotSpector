@@ -4,8 +4,7 @@ import type {
   Finding,
   FindingStatus,
   OpenCodeCommitPreview,
-  OpenCodeHandoff,
-  ResolutionAssessment
+  OpenCodeHandoff
 } from '../../../shared/types'
 import { Markdown } from './Markdown'
 import { needsFindingLine, threadIsTerminal } from '../../../shared/types'
@@ -115,7 +114,6 @@ export function FindingCard({
   const [customRefinement, setCustomRefinement] = useState('')
   const [code, setCode] = useState<CodeSnippet | null>(null)
   const [showCode, setShowCode] = useState(false)
-  const [resolution, setResolution] = useState<ResolutionAssessment | null>(null)
   const [openCodeNote, setOpenCodeNote] = useState<string | null>(null)
   const [commitPreview, setCommitPreview] = useState<OpenCodeCommitPreview | null>(null)
   const [commitMessage, setCommitMessage] = useState('')
@@ -270,15 +268,6 @@ export function FindingCard({
     await withBusy('thread-status', async () => {
       const res = await window.api.setThreadStatus(finding.id, status)
       if (!res.ok) throw new Error(res.error)
-      await onChanged()
-    })
-  }
-
-  async function checkResolved(): Promise<void> {
-    await withBusy('resolve', async () => {
-      const res = await window.api.checkFindingResolved(finding.id, model)
-      if (!res.ok) throw new Error(res.error)
-      setResolution(res.data)
       await onChanged()
     })
   }
@@ -571,13 +560,6 @@ export function FindingCard({
                         ? 'Commit and push to PR'
                         : 'Up to date'}
                 </button>
-                <button
-                  className="btn subtle small-btn"
-                  onClick={checkResolved}
-                  disabled={busy !== null}
-                >
-                  {busy === 'resolve' ? 'Checking…' : 'Check PR resolution'}
-                </button>
                 {posted &&
                   finding.comment?.threadId != null &&
                   !threadIsTerminal(finding.comment.threadStatus) && (
@@ -765,8 +747,8 @@ export function FindingCard({
                 </div>
               )}
               <div className="muted small opencode-scope-note">
-                This checks only the isolated worktree. PR resolution is checked separately against
-                the source branch.
+                This checks only the isolated worktree. Run a follow-up review to check posted
+                comments against the PR.
               </div>
             </div>
           )}
@@ -880,31 +862,6 @@ export function FindingCard({
                       </div>
                     ))}
                   </div>
-
-                  {!openCodeHandoff && (
-                    <div className="resolution-check">
-                      <button
-                        className="btn subtle small-btn"
-                        onClick={checkResolved}
-                        disabled={busy !== null}
-                        title="Check whether the latest PR source branch resolves this finding"
-                      >
-                        {busy === 'resolve' ? 'Checking…' : 'Check PR resolution'}
-                      </button>
-                      {resolution && (
-                        <div className={`resolution-result ${resolution.verdict}`}>
-                          <span className="resolution-verdict">
-                            {resolution.verdict === 'resolved'
-                              ? '✓ Resolved on PR'
-                              : resolution.verdict === 'unresolved'
-                                ? '✕ Not resolved on PR'
-                                : '? Unclear'}
-                          </span>
-                          <p className="resolution-explanation">{resolution.explanation}</p>
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </>
               ) : (
                 <>

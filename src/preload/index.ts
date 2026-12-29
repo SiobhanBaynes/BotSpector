@@ -28,7 +28,6 @@ import type {
   PrAdoDetails,
   PullRequest,
   RepositoryProfileInput,
-  ResolutionAssessment,
   Review,
   ReviewDepth,
   ReviewScope,
@@ -263,11 +262,8 @@ const api = {
     content: string
   ): Promise<IpcResult<FindingThreadResolutionResult>> =>
     ipcRenderer.invoke(IPC.findingCommentAndResolve, findingId, content),
-  checkFindingResolved: (
-    findingId: number,
-    model?: string
-  ): Promise<IpcResult<ResolutionAssessment>> =>
-    ipcRenderer.invoke(IPC.findingCheckResolved, findingId, model),
+  resolveVerified: (prId: number, runId: number, findingIds: number[]): Promise<IpcResult<null>> =>
+    ipcRenderer.invoke(IPC.prResolveVerified, prId, runId, findingIds),
   chatAboutPr: (
     prId: number,
     message: string,

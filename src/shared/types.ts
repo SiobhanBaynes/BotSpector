@@ -283,7 +283,23 @@ export interface ResolutionAssessment {
 
 export interface FollowUpSummary {
   base: string
-  checks: (ResolutionAssessment & { publicId: string; title: string })[]
+  checks: (ResolutionAssessment & { publicId: string; title: string; threadId?: number })[]
+}
+
+export function verifiedFixes(run: ReviewSummary, findings: Finding[]): Finding[] {
+  const checks = run.settings?.followUp?.checks ?? []
+  return findings.filter(
+    ({ publicId, comment }) =>
+      comment?.status === 'posted' &&
+      comment.threadId != null &&
+      !threadIsTerminal(comment.threadStatus) &&
+      checks.some(
+        (check) =>
+          check.publicId === publicId &&
+          check.verdict === 'resolved' &&
+          (check.threadId == null || check.threadId === comment.threadId)
+      )
+  )
 }
 
 export function threadIsTerminal(status: string | null): boolean {

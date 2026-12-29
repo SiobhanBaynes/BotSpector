@@ -15,9 +15,10 @@ comments you posted from BotSpector (even without replies), and looks for new
 issues in changes since the last review. A panel uses its first model to check
 comments once, then each model reviews the changes.
 
-The results and explanations are saved in review history. A verdict never
-resolves a remote thread. Use **Check PR resolution** on a posted finding
-to check it individually.
+The results and explanations are saved in review history. Nothing is resolved
+automatically. In the latest follow-up results, choose **Resolve** beside a
+verified fix, or **Resolve all verified fixes** to confirm several conversations
+at once. These actions update the threads on GitHub or Azure DevOps.
 
 ## Finding lines
 

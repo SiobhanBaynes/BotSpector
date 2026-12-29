@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { diffLines } from 'diff'
 import { join } from 'path'
 import { IPC } from '../shared/ipc'
-import { needsFindingLine, threadIsTerminal } from '../shared/types'
+import { needsFindingLine, threadIsTerminal, verifiedFixes } from '../shared/types'
 import type {
   PrCommentThread,
   PrThreadId,
@@ -32,7 +32,6 @@ import type {
   PrAdoDetails,
   PullRequest,
   RepositoryProfileInput,
-  ResolutionAssessment,
   Review,
   ReviewDepth,
   ReviewScope,
@@ -95,7 +94,7 @@ import {
   refineComment,
   reviewPullRequest
 } from './agent/reviewer'
-import { buildResolutionEvidence, type ResolutionFileVersion } from './agent/resolutionEvidence'
+import { buildResolutionEvidence } from './agent/resolutionEvidence'
 import { GENERAL_SKILL_ID, getSkill, listAllSkills, skillOverrideSettingKey } from './agent/skills'
 import {
   importSkillFromFolder,
@@ -251,7 +250,7 @@ async function ensureSelfReviewer(prId: number): Promise<void> {
 }
 
 // GitHub stores the numeric root comment ID in the existing thread ID column.
-async function syncCommentThreads(prId: number): Promise<void> {
+async function syncCommentThreads(prId: number) {
   const pr = repo.getPullRequest(prId)
   if (!pr) return
   // Live comments belong to the current review's findings; durable comments are
@@ -274,6 +273,7 @@ async function syncCommentThreads(prId: number): Promise<void> {
     const replies = Math.max(0, t.commentCount - 1)
     repo.updatePostedCommentThreadState(prId, c.threadId, t.status, replies, t.replies)
   }
+  return byId
 }
 
 function currentGitHub() {
@@ -1460,7 +1460,14 @@ export function registerIpcHandlers(): void {
         },
         model
       )
-      summary.checks.push({ publicId: finding.publicId, title: finding.title, ...assessment })
+      if (repo.getOpenCodeHandoffForFinding(finding.id))
+        repo.setOpenCodePrAssessment(finding.id, assessment, head)
+      summary.checks.push({
+        publicId: finding.publicId,
+        title: finding.title,
+        threadId: comment.threadId!,
+        ...assessment
+      })
     }
     return {
       summary,
@@ -1764,78 +1771,70 @@ export function registerIpcHandlers(): void {
     }
   )
 
-  handleFinding(
-    IPC.findingCheckResolved,
-    async (_e, findingId: number, modelArg?: string): Promise<IpcResult<ResolutionAssessment>> => {
+  handlePullRequest(
+    IPC.prResolveVerified,
+    async (_e, prId: number, runId: number, findingIds: number[]): Promise<IpcResult<null>> => {
       try {
-        const finding = repo.getFinding(findingId)
-        if (!finding) throw new Error('Finding not found')
-        const model = resolveModel(modelArg)
-        const review = repo.getReviewById(finding.reviewId)
-        const pr = review ? repo.getPullRequest(review.prId) : null
-
-        // Compare every relevant changed file so fixes made at another layer
-        // (for example, at a caller rather than the commented helper) are visible.
-        let diffEvidence = ''
-        let checkedCommit = pr?.headCommit || review?.reviewedCommit || ''
-        const github = currentGitHub()
-        if (pr && github) {
-          const snapshot = await github.resolutionPatches(pr.adoPrId)
-          checkedCommit = snapshot.head
-          repo.updatePullRequestHeadCommit(pr.id, checkedCommit)
-          diffEvidence = buildResolutionEvidence(snapshot.files, finding.filePath)
-        } else if (pr) {
-          const range = await fetchPullRequestDiffRange(pr.adoPrId).catch(() => null)
-          const headCommit = range?.head || pr.headCommit || undefined
-          checkedCommit = headCommit || checkedCommit
-          if (range?.head && range.head !== pr.headCommit) {
-            repo.updatePullRequestHeadCommit(pr.id, range.head)
-          }
-          const baseCommit = range?.base || undefined
-          const changedPaths =
-            baseCommit && headCommit
-              ? (await fetchChangedFiles(baseCommit, headCommit).catch(() => [])).map(
-                  (file) => file.path
-                )
-              : []
-          const seenPaths = new Set<string>()
-          const paths = [finding.filePath, ...changedPaths]
-            .filter((path): path is string => !!path)
-            .filter((path) => {
-              const normalized = path.replace(/^\/+/, '')
-              if (seenPaths.has(normalized)) return false
-              seenPaths.add(normalized)
-              return true
-            })
-            .slice(0, 20)
-          const files: ResolutionFileVersion[] = []
-          await mapWithConcurrency(paths, 4, async (path) => {
-            const after =
-              (await fetchFileContent(path, {
-                commit: headCommit,
-                branch: pr.sourceBranch || undefined
-              }).catch(() => null)) ?? ''
-            const before = baseCommit
-              ? ((await fetchFileContent(path, { commit: baseCommit }).catch(() => null)) ?? '')
-              : ''
-            files.push({ path, before, after })
-          })
-          diffEvidence = buildResolutionEvidence(files, finding.filePath)
-        }
-
-        const assessment = await assessFindingResolution(
-          {
-            finding,
-            commentText: finding.comment?.draftText ?? finding.description,
-            replies: finding.comment?.replies ?? [],
-            diffEvidence
-          },
-          model
+        const pr = repo.getPullRequest(prId)
+        const run = repo.listReviewSummaries(prId)[0]
+        if (
+          !pr ||
+          pr.status !== 'active' ||
+          pr.reviewStatus === 'reviewing' ||
+          run?.id !== runId ||
+          !run?.reviewedCommit ||
+          run.reviewedCommit !== pr.headCommit
         )
-        if (repo.getOpenCodeHandoffForFinding(findingId)) {
-          repo.setOpenCodePrAssessment(findingId, assessment, checkedCommit)
+          throw new Error('The PR or review changed. Refresh before resolving conversations.')
+        const fixes = verifiedFixes(run, repo.getReviewForPr(prId)?.findings ?? []).filter((f) =>
+          findingIds.includes(f.id)
+        )
+        if (!fixes.length || fixes.length !== findingIds.length)
+          throw new Error(
+            'Only outstanding conversations verified by the latest follow-up can be resolved.'
+          )
+        const threads = await syncCommentThreads(prId)
+        const github = currentGitHub()
+        for (const finding of fixes) {
+          const threadId = finding.comment!.threadId!
+          const thread = threads?.get(threadId)
+          if (!thread?.status || !thread.commentCount)
+            throw new Error(
+              `Could not verify the conversation for ${finding.publicId}. Refresh and try again.`
+            )
+          if (threadIsTerminal(thread.status)) continue
+          const head = github
+            ? (await github.getPullRequest(pr.adoPrId)).headCommit
+            : await fetchPullRequestHeadCommit(pr.adoPrId)
+          if (head !== run.reviewedCommit) {
+            if (head) repo.updatePullRequestHeadCommit(prId, head)
+            throw new Error(
+              'Could not confirm the reviewed commit. Refresh and run a new follow-up review.'
+            )
+          }
+          try {
+            if (github) await github.setThreadStatus(pr.adoPrId, threadId, 'fixed')
+            else await setPullRequestThreadStatus(pr.adoPrId, threadId, 'fixed')
+          } catch (error) {
+            throw new Error(
+              `Stopped at ${finding.publicId}: ${error instanceof Error ? error.message : String(error)}`
+            )
+          }
+          repo.updateCommentThreadState(
+            finding.id,
+            'fixed',
+            thread.commentCount - 1,
+            thread.replies
+          )
+          repo.updatePostedCommentThreadState(
+            prId,
+            threadId,
+            'fixed',
+            thread.commentCount - 1,
+            thread.replies
+          )
         }
-        return ok(assessment)
+        return ok(null)
       } catch (e) {
         return fail(e)
       }

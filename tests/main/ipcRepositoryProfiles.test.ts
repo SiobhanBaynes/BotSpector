@@ -19,6 +19,9 @@ vi.mock('../../src/main/db/repo', () => ({
   withPullRequestProfile: vi.fn(),
   getPullRequest: vi.fn(),
   getReviewForPr: vi.fn(),
+  getOpenCodeHandoffForFinding: vi.fn(),
+  updateCommentThreadState: vi.fn(),
+  updatePostedCommentThreadState: vi.fn(),
   listReviewSummaries: vi.fn(),
   getPostedCommentsForPr: vi.fn(),
   listPostedComments: vi.fn(),
@@ -47,7 +50,11 @@ vi.mock('../../src/main/secrets', () => ({
 vi.mock('../../src/main/copilot/auth', () => ({ isSignedIn: vi.fn() }))
 vi.mock('../../src/main/copilot/client', () => ({}))
 vi.mock('../../src/main/mcp/adoClient', () => ({ disconnect: vi.fn() }))
-vi.mock('../../src/main/mcp/adoService', () => ({}))
+vi.mock('../../src/main/mcp/adoService', () => ({
+  fetchPullRequestHeadCommit: vi.fn(),
+  fetchPullRequestThreads: vi.fn(),
+  setPullRequestThreadStatus: vi.fn()
+}))
 vi.mock('../../src/main/agent/reviewer', () => ({
   locateFindingLine: vi.fn(),
   assessFindingResolution: vi.fn(),
@@ -72,6 +79,7 @@ import {
 } from '../../src/main/agent/reviewer'
 import { secrets } from '../../src/main/secrets'
 import { disconnect } from '../../src/main/mcp/adoClient'
+import * as ado from '../../src/main/mcp/adoService'
 import { registerIpcHandlers } from '../../src/main/ipc'
 
 const source: RepositoryProfile = {
@@ -193,7 +201,7 @@ describe('automatic finding locations', () => {
 
 describe('follow-up reviews', () => {
   afterEach(() => vi.unstubAllGlobals())
-  it('checks unanswered comments once per panel and compares every model with the same saved review', async () => {
+  beforeEach(() => {
     vi.resetAllMocks()
     vi.mocked(repo.listRepositoryProfiles).mockReturnValue([])
     vi.mocked(repo.withPullRequestProfile).mockImplementation((_id, run) => run())
@@ -202,6 +210,7 @@ describe('follow-up reviews', () => {
     vi.mocked(repo.getPullRequest, { partial: true }).mockReturnValue({
       id: 1,
       adoPrId: 6,
+      status: 'active',
       headCommit: 'head',
       reviewedCommit: 'head'
     })
@@ -245,6 +254,66 @@ describe('follow-up reviews', () => {
       }
     }))
     vi.mocked(repo.getReviewForPr, { partial: true }).mockReturnValue({ findings })
+  })
+
+  it('only resolves confirmed fixes and stops if the head moves during a batch', async () => {
+    vi.mocked(repo.getCurrentRepositoryProfile).mockReturnValue(source)
+    const findings = repo.getReviewForPr(1)!.findings
+    findings[1].comment!.threadStatus = 'active'
+    const [run] = repo.listReviewSummaries(1)
+    const checks = findings.map((f) => ({
+      publicId: f.publicId,
+      title: f.title,
+      threadId: f.comment!.threadId!,
+      verdict: 'resolved' as const,
+      explanation: 'Fixed'
+    }))
+    vi.mocked(repo.listReviewSummaries).mockReturnValue([
+      {
+        ...run,
+        reviewedCommit: 'head',
+        settings: {
+          models: ['one'],
+          depth: 'quick',
+          skills: [],
+          followUp: { base: 'previous', checks }
+        }
+      }
+    ])
+    vi.mocked(repo.getPostedCommentsForPr).mockReturnValue(
+      findings.map((f) => ({ findingId: f.id, threadId: f.comment!.threadId! }))
+    )
+    vi.mocked(ado.fetchPullRequestThreads).mockResolvedValue(
+      findings.map((f) => ({
+        id: f.comment!.threadId!,
+        status: 'active',
+        commentCount: 1,
+        replies: []
+      }))
+    )
+    vi.mocked(ado.fetchPullRequestHeadCommit)
+      .mockResolvedValueOnce('head')
+      .mockResolvedValueOnce('new')
+    registerIpcHandlers()
+    const handler = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === IPC.prResolveVerified)![1]
+    const resolve = (ids: number[]) => handler({} as IpcMainInvokeEvent, 1, run.id, ids)
+    checks[1].threadId = 99
+    expect(await resolve([1, 2])).toMatchObject({ ok: false })
+    expect(ado.setPullRequestThreadStatus).not.toHaveBeenCalled()
+    checks[1].threadId = 2
+    expect(await resolve([1, 2])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('commit')
+    })
+    expect(ado.setPullRequestThreadStatus).toHaveBeenCalledExactlyOnceWith(6, 1, 'fixed')
+    expect(repo.updatePostedCommentThreadState).toHaveBeenCalledWith(1, 1, 'fixed', 0, [])
+    expect(repo.updatePullRequestHeadCommit).toHaveBeenCalledWith(1, 'new')
+  })
+
+  it('checks unanswered comments once per panel and compares every model with the same saved review', async () => {
+    const findings = repo.getReviewForPr(1)!.findings
     const file = {
       filename: 'a.ts',
       status: 'added',

@@ -83,7 +83,7 @@ export const IPC = {
   findingPostComment: 'finding:postComment',
   findingSetThreadStatus: 'finding:setThreadStatus',
   findingCommentAndResolve: 'finding:commentAndResolve',
-  findingCheckResolved: 'finding:checkResolved',
+  prResolveVerified: 'pr:resolveVerified',
   findingCreateFromChat: 'finding:createFromChat',
   findingCreateFromAdoComment: 'finding:createFromAdoComment',
   prChat: 'pr:chat',

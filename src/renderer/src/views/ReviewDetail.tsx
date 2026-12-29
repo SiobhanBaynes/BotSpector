@@ -20,7 +20,12 @@ import type {
   ReviewSummary,
   Skill
 } from '../../../shared/types'
-import { FINDING_BUCKETS, needsFindingLine, unstagedDrafts } from '../../../shared/types'
+import {
+  FINDING_BUCKETS,
+  needsFindingLine,
+  unstagedDrafts,
+  verifiedFixes
+} from '../../../shared/types'
 import { FindingCard } from '../components/FindingCard'
 import { Markdown } from '../components/Markdown'
 import { FilesTab, type FileRequest } from './FilesTab'
@@ -80,6 +85,7 @@ export function ReviewDetail({
     }
   })
   const [reviewing, setReviewing] = useState(false)
+  const [resolving, setResolving] = useState(false)
   const [refreshingPr, setRefreshingPr] = useState(false)
   const [filesRevision, setFilesRevision] = useState(0)
   const [progress, setProgress] = useState<string>('')
@@ -507,6 +513,39 @@ export function ReviewDetail({
   // Reflect an in-progress review even after remounting: the local flag is lost
   // on navigation, but the PR's persisted status tells us it's still running.
   const isReviewing = reviewing || pr?.reviewStatus === 'reviewing'
+  const fixes =
+    followUp &&
+    !isReviewing &&
+    pr?.status === 'active' &&
+    pr.headCommit &&
+    lastRun.reviewedCommit === pr.headCommit
+      ? verifiedFixes(lastRun, allFindings)
+      : []
+
+  async function resolveVerified(selected: Finding[]): Promise<void> {
+    if (resolving || !pr || !selected.length) return
+    if (
+      selected.length > 1 &&
+      !window.confirm(
+        `Resolve ${selected.length} conversations on ${github ? 'GitHub' : 'Azure DevOps'} PR #${pr.adoPrId}?\n\n${selected.map((f) => `${f.publicId} · ${f.title}`).join('\n')}`
+      )
+    )
+      return
+    setResolving(true)
+    setError(null)
+    try {
+      const result = await window.api.resolveVerified(
+        prId,
+        lastRun.id,
+        selected.map((f) => f.id)
+      )
+      if (!result.ok) setError(result.error)
+      // Remote writes are not atomic. Refresh even if a later conversation failed.
+      await load()
+    } finally {
+      setResolving(false)
+    }
+  }
   useEffect(() => {
     if (
       locating ||
@@ -958,7 +997,12 @@ export function ReviewDetail({
                 {lastRun.reviewedCommit?.slice(0, 8)}
                 {lastRun.reviewedCommit !== pr?.headCommit ? ' (previous commit)' : ''}
               </strong>
-              <FollowUpChecks summary={followUp} />
+              <FollowUpChecks
+                summary={followUp}
+                fixes={fixes}
+                resolving={resolving}
+                onResolve={resolveVerified}
+              />
               <strong>New findings ({newIds.size})</strong>
               {allFindings
                 .filter((f) => newIds.has(f.publicId))
@@ -1088,21 +1132,58 @@ function FilterChip({
   )
 }
 
-function FollowUpChecks({ summary }: { summary: FollowUpSummary }): JSX.Element {
+function FollowUpChecks({
+  summary,
+  fixes = [],
+  resolving,
+  onResolve
+}: {
+  summary: FollowUpSummary
+  fixes?: Finding[]
+  resolving?: boolean
+  onResolve?: (selected: Finding[]) => Promise<void>
+}): JSX.Element {
   return (
     <div>
-      <span className="muted small">
-        Outstanding comments checked: {summary.checks.length} · No thread statuses changed
-      </span>
-      {summary.checks.map((check) => (
-        <div className={`resolution-result ${check.verdict}`} key={check.publicId}>
-          <span className="resolution-verdict">
-            {check.publicId} · {capitalize(check.verdict)}
-          </span>{' '}
-          · {check.title}
-          <p className="resolution-explanation">{check.explanation}</p>
-        </div>
-      ))}
+      <div className="follow-up-row">
+        <span className="muted small">Outstanding comments checked: {summary.checks.length}</span>
+        {onResolve && fixes.length > 1 && (
+          <button
+            className="btn small-btn"
+            disabled={resolving}
+            onClick={() => void onResolve(fixes)}
+          >
+            Resolve all verified fixes
+          </button>
+        )}
+      </div>
+      {summary.checks.map((check) => {
+        const fix = fixes.find((f) => f.publicId === check.publicId)
+        return (
+          <div className={`resolution-result ${check.verdict}`} key={check.publicId}>
+            <div className="follow-up-row">
+              <span>
+                <span className="resolution-verdict">
+                  {check.publicId} ·{' '}
+                  {check.verdict === 'resolved' ? 'Fix verified' : capitalize(check.verdict)}
+                </span>{' '}
+                · {check.title}
+              </span>
+              {onResolve && fix && (
+                <button
+                  className="btn small-btn"
+                  title={`Resolve ${check.publicId} on the PR`}
+                  disabled={resolving}
+                  onClick={() => void onResolve([fix])}
+                >
+                  Resolve
+                </button>
+              )}
+            </div>
+            <p className="resolution-explanation">{check.explanation}</p>
+          </div>
+        )
+      })}
     </div>
   )
 }

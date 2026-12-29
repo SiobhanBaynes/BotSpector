@@ -1048,6 +1048,7 @@ const followUpSchema = z.object({
   base: z.string(),
   checks: z.array(
     z.object({
+      threadId: z.number().optional(),
       publicId: z.string(),
       title: z.string(),
       verdict: z.enum(['resolved', 'unresolved', 'unclear']),
