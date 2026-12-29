@@ -70,7 +70,7 @@ Copilot selects the review backend, not a GitHub repository connection.
 
 ## Prerequisites
 
-- Node.js 20+ and npm
+- Node.js 22+ and npm (CI uses Node.js 24)
 - A GitHub account with a Copilot subscription
 - A GitHub fine-grained PAT with **Contents: Read** and **Pull requests: Read**
   for the selected repositories, or an Azure DevOps PAT with **Code: Read**
