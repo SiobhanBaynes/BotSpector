@@ -380,6 +380,10 @@ export type PrThreadId = number | `inline:${number}` | `general:${number}` | `re
 
 export interface PrCommentThread {
   id: PrThreadId
+  githubReview?: {
+    state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+    threadIds: PrThreadId[]
+  }
   outdated?: boolean
   leftSide?: boolean
   status: string | null

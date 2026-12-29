@@ -30,7 +30,7 @@ const root = {
   created_at: '2026-01-02T00:00:00Z'
 }
 
-function discussionApi(resolved = false) {
+function discussionApi(resolved = false, state = 'COMMENTED', body = 'Summary') {
   const request = mockApi()
   request.mockImplementation(async (input, init) => {
     const url = new URL(String(input))
@@ -76,13 +76,15 @@ function discussionApi(resolved = false) {
         return Response.json([{ ...root, body: 'General' }])
       case '/repos/org/one/pulls/12/reviews':
         return Response.json([
-          { id: 7, user: root.user, submitted_at: '2026-01-01T00:00:00Z', body: 'Summary' },
-          { id: 8, body: '' }
+          { id: 7, user: root.user, submitted_at: '2026-01-01T00:00:00Z', body, state },
+          { id: 8, body: '', state: 'COMMENTED' }
         ])
       case '/repos/org/one/pulls/12/comments':
         return url.searchParams.has('page')
-          ? Response.json([{ ...root, id: 8, in_reply_to_id: 7, body: 'Following up' }])
-          : Response.json([root], {
+          ? Response.json([
+              { ...root, id: 8, pull_request_review_id: 8, in_reply_to_id: 7, body: 'Following up' }
+            ])
+          : Response.json([{ ...root, pull_request_review_id: 7 }], {
               headers: {
                 link: '<https://api.github.com/repos/org/one/pulls/12/comments?page=2>; rel="next"'
               }
@@ -342,7 +344,11 @@ describe('GitHub repository access', () => {
     const request = discussionApi()
     const threads = await githubRepository('test', 'org', 'one').comments(12)
     expect(threads).toMatchObject([
-      { id: 'review:7', comments: [{ content: 'Summary' }] },
+      {
+        id: 'review:7',
+        githubReview: { state: 'COMMENTED', threadIds: ['inline:7'] },
+        comments: [{ content: 'Summary' }]
+      },
       { id: 'general:7', filePath: null, comments: [{ content: 'General' }] },
       {
         id: 'inline:7',
@@ -358,6 +364,21 @@ describe('GitHub repository access', () => {
           init?.method === 'GET' || JSON.parse(String(init?.body)).query.startsWith('query')
       )
     ).toBe(true)
+  })
+
+  it.each(['APPROVED', 'CHANGES_REQUESTED'])(
+    'keeps a %s decision even without a summary',
+    async (state) => {
+      discussionApi(false, state, '')
+      const threads = await githubRepository('test', 'org', 'one').comments(12)
+      expect(threads[0].githubReview).toEqual({ state, threadIds: ['inline:7'] })
+    }
+  )
+
+  it('leaves a single comment without a review summary standalone', async () => {
+    discussionApi(false, 'COMMENTED', '')
+    const threads = await githubRepository('test', 'org', 'one').comments(12)
+    expect(threads.map((t) => t.id)).toEqual(['general:7', 'inline:7'])
   })
 
   it.each([

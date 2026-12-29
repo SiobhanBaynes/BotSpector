@@ -345,7 +345,7 @@ export function githubRepository(token: string, owner: string, repo: string) {
       throw new Error('GitHub did not confirm the thread status change.')
   }
 
-  async function inlineThreads(pull_number: number) {
+  async function inlineThreads(pull_number: number, byReview?: Map<number, PrThreadId[]>) {
     const inline = await api.paginate(api.pulls.listReviewComments, {
       ...repository,
       pull_number,
@@ -357,6 +357,11 @@ export function githubRepository(token: string, owner: string, repo: string) {
     for (const item of inline) {
       if (item.in_reply_to_id != null) continue
       const state = index.get(item.node_id)
+      if (byReview && item.pull_request_review_id != null) {
+        const ids = byReview.get(item.pull_request_review_id) ?? []
+        ids.push(`inline:${item.id}`)
+        byReview.set(item.pull_request_review_id, ids)
+      }
       roots.set(item.id, {
         id: `inline:${item.id}`,
         status: state ? (state.isResolved ? 'fixed' : 'active') : null,
@@ -381,6 +386,7 @@ export function githubRepository(token: string, owner: string, repo: string) {
 
   async function comments(pull_number: number): Promise<PrCommentThread[]> {
     const params = { ...repository, pull_number, per_page: 100 }
+    const byReview = new Map<number, PrThreadId[]>()
     const [general, reviews, roots] = await Promise.all([
       api.paginate(api.issues.listComments, {
         ...repository,
@@ -388,20 +394,27 @@ export function githubRepository(token: string, owner: string, repo: string) {
         per_page: 100
       }),
       api.paginate(api.pulls.listReviews, params),
-      inlineThreads(pull_number)
+      inlineThreads(pull_number, byReview)
     ])
     const threads = general.map(generalComment)
     for (const review of reviews) {
-      if (!review.body?.trim() || review.state === 'PENDING') continue
+      const state = review.state
+      if (state === 'PENDING') continue
+      const threadIds = byReview.get(review.id) ?? []
+      // GitHub also creates a summary-less COMMENTED review for a standalone comment.
+      const decision =
+        state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED'
+      if (!decision && !review.body?.trim() && threadIds.length < 2) continue
       threads.push({
         id: `review:${review.id}`,
+        githubReview: { state: decision ? state : 'COMMENTED', threadIds },
         status: null,
         filePath: null,
         line: null,
         comments: [
           {
             author: review.user?.login ?? 'Deleted user',
-            content: review.body,
+            content: review.body ?? '',
             date: review.submitted_at ?? null
           }
         ]

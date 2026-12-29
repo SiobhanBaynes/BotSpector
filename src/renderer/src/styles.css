@@ -2032,6 +2032,23 @@ a {
   flex-direction: column;
   gap: 12px;
 }
+.github-review-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.github-review-group > summary {
+  cursor: pointer;
+}
+.github-review-group > .ado-thread {
+  margin-top: 10px;
+}
+.review-decision.APPROVED {
+  color: var(--ok);
+}
+.review-decision.CHANGES_REQUESTED {
+  color: var(--err);
+}
 .ado-thread {
   border: 1px solid var(--border);
   border-radius: 10px;

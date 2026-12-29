@@ -163,6 +163,8 @@ export function CommentsTab({
     } else setError(res.error)
   }
 
+  const grouped = new Set(github ? threads.flatMap((t) => t.githubReview?.threadIds ?? []) : [])
+  const byId = new Map(threads.map((t) => [t.id, t]))
   return (
     <div className="ado-comments-tab">
       {github && (
@@ -193,153 +195,189 @@ export function CommentsTab({
       )}
 
       {threads.map((t) => {
-        const general = github && !t.filePath
-        const review = typeof t.id === 'string' && t.id.startsWith('review:')
-        const tBusy = busy[t.id] ?? null
-        const snippet = code[t.id]
+        if (grouped.has(t.id)) return null
+        if (!github || !t.githubReview) return renderThread(t)
+        const { state, threadIds } = t.githubReview
+        const summary = t.comments[0]
+        const items = threadIds.flatMap((id) => byId.get(id) ?? [])
+        const unresolved = items.filter((item) => item.status === 'active').length
+        const label = {
+          APPROVED: 'Approved',
+          CHANGES_REQUESTED: 'Requested changes',
+          COMMENTED: 'Commented',
+          DISMISSED: 'Dismissed'
+        }[state]
+        const header = (
+          <>
+            <strong>{summary.author}</strong> ·{' '}
+            <span className={`review-decision ${state}`}>{label}</span>
+            {summary.date && (
+              <span className="muted small"> · {new Date(summary.date).toLocaleString()}</span>
+            )}
+            {items.length > 0 && (
+              <span className="small">
+                {' '}
+                · {items.length} {items.length === 1 ? 'comment' : 'comments'}
+                {items.every((item) => item.status != null) && ` · ${unresolved} unresolved`}
+              </span>
+            )}
+          </>
+        )
+        if (!items.length && !summary.content.trim())
+          return (
+            <div className="github-review-group" key={t.id}>
+              {header}
+            </div>
+          )
         return (
-          <div key={t.id} className="ado-thread">
-            <div className="ado-thread-head">
-              {(!github || t.status) && (
-                <span className={`thread-pill ${statusClass(t.status)}`}>
-                  {statusLabel(t.status)}
-                </span>
-              )}
-              {t.filePath ? (
-                <span className="ado-thread-loc mono small">
-                  {t.filePath}
-                  {t.line ? `:${t.line}` : ''}
-                  {t.leftSide && ' (original)'}
-                  {t.outdated && ' (outdated)'}
-                </span>
-              ) : (
-                <span className="muted small">{review ? 'Review summary' : 'General comment'}</span>
-              )}
-              {github && t.filePath && t.status && (
-                <>
-                  <span className="spacer" />
-                  <button
-                    className="btn small-btn"
-                    disabled={loading || posting || tBusy !== null}
-                    onClick={() => void toggleResolved(t)}
-                  >
-                    {tBusy === 'status' ? 'Updating…' : t.status === 'fixed' ? 'Reopen' : 'Resolve'}
-                  </button>
-                </>
-              )}
-            </div>
-
-            <div className="ado-thread-comments">
-              {t.comments.map((c, i) => (
-                <div key={i} className="ado-comment">
-                  <div className="ado-comment-meta small muted">
-                    <span className="ado-comment-author">{c.author}</span>
-                    {c.date && <span> · {new Date(c.date).toLocaleString()}</span>}
-                  </div>
-                  <div className="ado-comment-body markdown">
-                    <Markdown>{c.content}</Markdown>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {showCode[t.id] && snippet && (
-              <>
-                <pre className="code-block">
-                  {snippet.lines.map((ln, i) => {
-                    const isTarget = ln.newLine !== null && ln.newLine === snippet.targetLine
-                    const sign = ln.kind === 'add' ? '+' : ln.kind === 'del' ? '-' : ' '
-                    const cls = `code-line ${ln.kind}${isTarget ? ' target' : ''}`
-                    return (
-                      <div key={i} className={cls}>
-                        <span className="ln">{ln.oldLine ?? ''}</span>
-                        <span className="ln">{ln.newLine ?? ''}</span>
-                        <span className="sign">{sign}</span>
-                        <span className="lc">{ln.text === '' ? ' ' : ln.text}</span>
-                      </div>
-                    )
-                  })}
-                </pre>
-                {!snippet.isDiff && (
-                  <div className="muted small">
-                    {github
-                      ? 'Showing PR head content.'
-                      : 'This file is unchanged in the PR — showing current content.'}
-                  </div>
-                )}
-              </>
-            )}
-
-            {explanations[t.id] && (
-              <div className="explanation">
-                <strong>In plain language</strong>
-                <div className="markdown">
-                  <Markdown>{explanations[t.id]}</Markdown>
-                </div>
-              </div>
-            )}
-
-            <div className="ado-thread-reply">
-              <textarea
-                className="comment-editor"
-                value={replyText[t.id] ?? ''}
-                onChange={(e) => setReplyText((r) => ({ ...r, [t.id]: e.target.value }))}
-                placeholder={
-                  general
-                    ? 'Write a new comment on the PR (not a threaded reply)…'
-                    : 'Write a reply…'
-                }
-                rows={2}
-                disabled={tBusy !== null}
-              />
-              <div className="ado-thread-actions">
-                <button className="btn" onClick={() => void explain(t)} disabled={tBusy !== null}>
-                  {tBusy === 'explain' ? '…' : 'Explain this comment'}
-                </button>
-                {t.filePath && !t.outdated && !t.leftSide && (
-                  <button
-                    className="btn"
-                    onClick={() => void viewCode(t)}
-                    disabled={tBusy !== null}
-                  >
-                    {tBusy === 'code' ? '…' : showCode[t.id] ? 'Hide code' : 'View code'}
-                  </button>
-                )}
-                {t.filePath && !t.outdated && onOpenInFiles && (
-                  <button
-                    className="btn"
-                    onClick={() => onOpenInFiles(t.filePath as string, t.leftSide ? null : t.line)}
-                  >
-                    Show in Files
-                  </button>
-                )}
-                {createdFindingId[t.id] ? (
-                  <span className="chat-finding-created small">
-                    ✓ Added finding {createdFindingId[t.id]}
-                  </span>
-                ) : (
-                  <button
-                    className="btn"
-                    onClick={() => void createFinding(t)}
-                    disabled={tBusy !== null}
-                    title="Turn this reviewer's comment into a review finding you can track and address"
-                  >
-                    {tBusy === 'finding' ? 'Creating…' : '+ Create finding'}
-                  </button>
-                )}
-                <span className="spacer" />
-                <button
-                  className="btn primary"
-                  onClick={() => void reply(t)}
-                  disabled={posting || loading || tBusy !== null || !(replyText[t.id] ?? '').trim()}
-                >
-                  {tBusy === 'reply' ? 'Posting…' : general ? 'Post PR comment' : 'Reply'}
-                </button>
-              </div>
-            </div>
-          </div>
+          <details className="github-review-group" key={t.id} open>
+            <summary>{header}</summary>
+            {summary.content.trim() && renderThread(t)}
+            {items.map(renderThread)}
+          </details>
         )
       })}
     </div>
   )
+
+  function renderThread(t: PrCommentThread): JSX.Element {
+    const general = github && !t.filePath
+    const review = typeof t.id === 'string' && t.id.startsWith('review:')
+    const tBusy = busy[t.id] ?? null
+    const snippet = code[t.id]
+    return (
+      <div key={t.id} className="ado-thread">
+        <div className="ado-thread-head">
+          {(!github || t.status) && (
+            <span className={`thread-pill ${statusClass(t.status)}`}>{statusLabel(t.status)}</span>
+          )}
+          {t.filePath ? (
+            <span className="ado-thread-loc mono small">
+              {t.filePath}
+              {t.line ? `:${t.line}` : ''}
+              {t.leftSide && ' (original)'}
+              {t.outdated && ' (outdated)'}
+            </span>
+          ) : (
+            <span className="muted small">{review ? 'Review summary' : 'General comment'}</span>
+          )}
+          {github && t.filePath && t.status && (
+            <>
+              <span className="spacer" />
+              <button
+                className="btn small-btn"
+                disabled={loading || posting || tBusy !== null}
+                onClick={() => void toggleResolved(t)}
+              >
+                {tBusy === 'status' ? 'Updating…' : t.status === 'fixed' ? 'Reopen' : 'Resolve'}
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="ado-thread-comments">
+          {t.comments.map((c, i) => (
+            <div key={i} className="ado-comment">
+              <div className="ado-comment-meta small muted">
+                <span className="ado-comment-author">{c.author}</span>
+                {c.date && <span> · {new Date(c.date).toLocaleString()}</span>}
+              </div>
+              <div className="ado-comment-body markdown">
+                <Markdown>{c.content}</Markdown>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {showCode[t.id] && snippet && (
+          <>
+            <pre className="code-block">
+              {snippet.lines.map((ln, i) => {
+                const isTarget = ln.newLine !== null && ln.newLine === snippet.targetLine
+                const sign = ln.kind === 'add' ? '+' : ln.kind === 'del' ? '-' : ' '
+                const cls = `code-line ${ln.kind}${isTarget ? ' target' : ''}`
+                return (
+                  <div key={i} className={cls}>
+                    <span className="ln">{ln.oldLine ?? ''}</span>
+                    <span className="ln">{ln.newLine ?? ''}</span>
+                    <span className="sign">{sign}</span>
+                    <span className="lc">{ln.text === '' ? ' ' : ln.text}</span>
+                  </div>
+                )
+              })}
+            </pre>
+            {!snippet.isDiff && (
+              <div className="muted small">
+                {github
+                  ? 'Showing PR head content.'
+                  : 'This file is unchanged in the PR — showing current content.'}
+              </div>
+            )}
+          </>
+        )}
+
+        {explanations[t.id] && (
+          <div className="explanation">
+            <strong>In plain language</strong>
+            <div className="markdown">
+              <Markdown>{explanations[t.id]}</Markdown>
+            </div>
+          </div>
+        )}
+
+        <div className="ado-thread-reply">
+          <textarea
+            className="comment-editor"
+            value={replyText[t.id] ?? ''}
+            onChange={(e) => setReplyText((r) => ({ ...r, [t.id]: e.target.value }))}
+            placeholder={
+              general ? 'Write a new comment on the PR (not a threaded reply)…' : 'Write a reply…'
+            }
+            rows={2}
+            disabled={tBusy !== null}
+          />
+          <div className="ado-thread-actions">
+            <button className="btn" onClick={() => void explain(t)} disabled={tBusy !== null}>
+              {tBusy === 'explain' ? '…' : 'Explain this comment'}
+            </button>
+            {t.filePath && !t.outdated && !t.leftSide && (
+              <button className="btn" onClick={() => void viewCode(t)} disabled={tBusy !== null}>
+                {tBusy === 'code' ? '…' : showCode[t.id] ? 'Hide code' : 'View code'}
+              </button>
+            )}
+            {t.filePath && !t.outdated && onOpenInFiles && (
+              <button
+                className="btn"
+                onClick={() => onOpenInFiles(t.filePath as string, t.leftSide ? null : t.line)}
+              >
+                Show in Files
+              </button>
+            )}
+            {createdFindingId[t.id] ? (
+              <span className="chat-finding-created small">
+                ✓ Added finding {createdFindingId[t.id]}
+              </span>
+            ) : (
+              <button
+                className="btn"
+                onClick={() => void createFinding(t)}
+                disabled={tBusy !== null}
+                title="Turn this reviewer's comment into a review finding you can track and address"
+              >
+                {tBusy === 'finding' ? 'Creating…' : '+ Create finding'}
+              </button>
+            )}
+            <span className="spacer" />
+            <button
+              className="btn primary"
+              onClick={() => void reply(t)}
+              disabled={posting || loading || tBusy !== null || !(replyText[t.id] ?? '').trim()}
+            >
+              {tBusy === 'reply' ? 'Posting…' : general ? 'Post PR comment' : 'Reply'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 }

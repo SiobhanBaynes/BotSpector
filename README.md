@@ -32,7 +32,9 @@ Copilot selects the review backend, not a GitHub repository connection.
   a chat about a file. From a finding, **View code** reads its anchored commit
   and **Show in Files** jumps to the current PR diff. Refresh the PR to reload
   changes. GitHub may omit patches for binary or large files.
-  **Comments** shows PR discussion, review summaries and inline threads.
+  **Comments** groups GitHub review summaries and their threads under a
+  collapsible header showing the decision and unresolved count. Standalone
+  comments stay separate.
   **Reply** posts to an inline thread; **Post PR comment** adds a new top-level
   comment, since GitHub does not thread general comments. Both require
   **Pull requests: Read and write**. Reading discussions, explaining comments
@@ -77,7 +79,8 @@ Copilot selects the review backend, not a GitHub repository connection.
 ## Run
 
 In VS Code, run `npm install` once, then press **F5** with **BotSpector (Electron)**
-selected. This builds the app and debugs the Electron main process. It uses
+selected. On macOS, the debug build uses Electron's bundled Node runtime
+so VS Code doesn't need npm on its PATH. F5 debugs the Electron main process and uses
 `~/.botspector-dev` for separate settings and review history, so sign in and add
 your repository on first launch. Restart debugging to pick up code changes.
 
