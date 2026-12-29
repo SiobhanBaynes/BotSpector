@@ -31,6 +31,8 @@ and tests at the reviewed commit before giving a verdict or drafting a reply.
 The results and explanations are saved in review history. Nothing is resolved
 automatically. Choose **Reply** on a current follow-up to draft a response
 using the reviewed changes, original conversation and review skill instructions.
+If the PR has new commits, run **Follow-up review** again to draft against
+the latest code, or write your own reply.
 You can edit the draft or start typing your own reply while it loads. Only
 **Post reply** sends it to the original thread, without resolving it.
 

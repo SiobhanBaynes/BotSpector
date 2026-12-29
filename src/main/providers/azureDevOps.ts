@@ -7,6 +7,7 @@ import {
 } from '../mcp/adoService'
 import type { FileDiff } from '../../shared/types'
 import {
+  PullRequestHeadChanged,
   numberedPatch,
   patchTool,
   type ReviewProvider,
@@ -133,6 +134,7 @@ export async function azureFollowUp(
   buildDiff: (path: string, before: string, after: string) => FileDiff
 ): Promise<FollowUpChanges> {
   const range = await fetchPullRequestDiffRange(prNumber)
+  if (range.head && range.head !== head) throw new PullRequestHeadChanged(range.head)
   if (!range.base || range.head !== head)
     throw new Error('The Azure DevOps PR changed. Refresh and try again.')
   const [current, delta] = await Promise.all([

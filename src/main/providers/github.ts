@@ -15,6 +15,7 @@ import type {
   PrThreadId
 } from '../../shared/types'
 import {
+  PullRequestHeadChanged,
   numberedPatch,
   patchTool,
   validFindingLine,
@@ -249,17 +250,15 @@ export function githubRepository(token: string, owner: string, repo: string) {
 
   async function snapshot(pull_number: number, expectedHead?: string) {
     const pr = await get(pull_number)
+    if (expectedHead && pr.head.sha !== expectedHead) throw new PullRequestHeadChanged(pr.head.sha)
     const files = await api.paginate(api.pulls.listFiles, {
       ...repository,
       pull_number,
       per_page: 100
     })
     const latest = await get(pull_number)
-    if (
-      (expectedHead && pr.head.sha !== expectedHead) ||
-      latest.head.sha !== pr.head.sha ||
-      latest.base.sha !== pr.base.sha
-    ) {
+    if (latest.head.sha !== pr.head.sha) throw new PullRequestHeadChanged(latest.head.sha)
+    if (latest.base.sha !== pr.base.sha) {
       throw new Error('The GitHub PR changed while loading. Refresh and try again.')
     }
     if (files.length !== pr.changed_files)

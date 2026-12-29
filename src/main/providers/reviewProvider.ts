@@ -88,3 +88,8 @@ export function validFindingLine(diff: FileDiff, line: number | null): line is n
     diff.lines.some((row) => (diff.leftSide ? row.oldLine : row.newLine) === line)
   )
 }
+export class PullRequestHeadChanged extends Error {
+  constructor(readonly head: string) {
+    super('The PR changed while loading. Refresh and try again.')
+  }
+}

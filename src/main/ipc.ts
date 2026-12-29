@@ -81,6 +81,7 @@ import {
 import { azureDevOps, azureReview, azureFollowUp } from './providers/azureDevOps'
 import {
   followUpProvider,
+  PullRequestHeadChanged,
   numberedPatch,
   type ReviewProvider,
   type ReviewChanges
@@ -1555,6 +1556,10 @@ export function registerIpcHandlers(): void {
           throw new Error('The draft contained an internal finding number. Please try again.')
         return ok(text)
       } catch (e) {
+        if (e instanceof PullRequestHeadChanged) {
+          repo.updatePullRequestHeadCommit(prId, e.head)
+          return fail('Run a follow-up review on the latest commit before drafting a reply.')
+        }
         return fail(e)
       }
     }

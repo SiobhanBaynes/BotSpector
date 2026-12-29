@@ -753,6 +753,14 @@ describe('GitHub repository access', () => {
     expect(request).toHaveBeenCalledTimes(3)
   })
 
+  it('reports the live head without loading files for an outdated follow-up', async () => {
+    const request = mockApi().mockResolvedValueOnce(Response.json(pr))
+    await expect(
+      githubRepository('test', 'org', 'one').followUp(12, 'base', 'old')
+    ).rejects.toMatchObject({ head: 'abc' })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects a review when the head changes while loading files', async () => {
     const request = mockApi()
     request

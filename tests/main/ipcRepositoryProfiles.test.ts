@@ -326,6 +326,12 @@ describe('follow-up reviews', () => {
       .mock.calls.find(([channel]) => channel === IPC.prDraftFollowUpReply)![1]
     const draft = (id: number) => handler({} as IpcMainInvokeEvent, 1, id, 1)
     expect(await draft(99)).toMatchObject({ ok: false })
+    vi.mocked(ado.fetchPullRequestDiffRange).mockResolvedValueOnce({ base: 'base', head: 'new' })
+    expect(await draft(run.id)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('follow-up review')
+    })
+    expect(repo.updatePullRequestHeadCommit).toHaveBeenCalledWith(1, 'new')
     expect(complete).not.toHaveBeenCalled()
     expect(await draft(run.id)).toEqual({ ok: true, data: content })
     expect(ado.fetchFileContentRest).toHaveBeenCalledWith('db.ts', { commit: 'head' })

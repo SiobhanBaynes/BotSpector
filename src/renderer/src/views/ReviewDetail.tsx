@@ -1039,7 +1039,26 @@ export function ReviewDetail({
                 onReply={pr?.status === 'active' && !isReviewing ? replyToFinding : undefined}
                 onDraft={
                   lastRun.reviewedCommit === pr?.headCommit
-                    ? (threadId) => window.api.draftFollowUpReply(prId, lastRun.id, threadId)
+                    ? async (threadId) => {
+                        const result = await window.api.draftFollowUpReply(
+                          prId,
+                          lastRun.id,
+                          threadId
+                        )
+                        if (!result.ok) {
+                          const updated = await window.api.getPullRequest(prId)
+                          if (!updated.ok) setError(updated.error)
+                          else if (updated.data) {
+                            const { headCommit } = updated.data
+                            setPr((current) =>
+                              current?.id === prId && current.headCommit === lastRun.reviewedCommit
+                                ? { ...current, headCommit }
+                                : current
+                            )
+                          }
+                        }
+                        return result
+                      }
                     : undefined
                 }
                 onReplied={refreshComments}
@@ -1336,7 +1355,13 @@ function FollowUpChecks({
                     This conversation is no longer available for replies.
                   </div>
                 )}
-                {(replyError || reply.draftError) && (
+                {!onDraft && !reply.text && (
+                  <div className="muted small" role="status">
+                    The PR has new commits. Run Follow-up review to draft a reply, or write your
+                    own.
+                  </div>
+                )}
+                {(replyError || (onDraft && reply.draftError)) && (
                   <div role="alert" className="banner err">
                     {replyError || reply.draftError}
                   </div>
