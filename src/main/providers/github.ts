@@ -7,6 +7,8 @@ import type {
   FileDiff,
   GitHubReviewDraft,
   GitHubReviewEvent,
+  GitHubPrAction,
+  GitHubReviewers,
   PendingGitHubReview,
   PrComment,
   PrCommentThread,
@@ -208,6 +210,10 @@ function mapPullRequest(pr: GitHubPR) {
     headCommit: pr.head.sha,
     updatedAt: pr.updated_at,
     isDraft: !!pr.draft,
+    requested: [
+      ...(pr.requested_reviewers ?? []).map((user) => user.login),
+      ...(pr.requested_teams ?? []).map((team) => `@${team.slug}`)
+    ],
     approvals: 0,
     reviewerCount: 0
   }
@@ -464,10 +470,99 @@ export function githubRepository(token: string, owner: string, repo: string) {
 
   return {
     comments,
+    async reviewActivity(number: number, requested: string[], viewer: string) {
+      const [reviews, threads] = await Promise.all([
+        api.paginate(api.pulls.listReviews, { ...repository, pull_number: number, per_page: 100 }),
+        threadIndex(number)
+      ])
+      const latest = new Map<string, GitHubReviewers['decisions'][number]>()
+      // GitHub lists reviews chronologically. A comment doesn't revoke an earlier decision.
+      for (const { user, state } of reviews) {
+        if (!user) continue
+        const key = user.login.toLowerCase()
+        if (state === 'DISMISSED') latest.delete(key)
+        if (
+          state === 'APPROVED' ||
+          state === 'CHANGES_REQUESTED' ||
+          (state === 'COMMENTED' && !latest.has(key))
+        )
+          latest.set(key, { login: user.login, state })
+      }
+      const decisions = [...latest.values()]
+      const myState = latest.get(viewer.toLowerCase())?.state
+      const requestedAgain = requested.some((login) => login.toLowerCase() === viewer.toLowerCase())
+      return {
+        githubReviewers: { requested, decisions },
+        approvals: decisions.filter((d) => d.state === 'APPROVED').length,
+        reviewerCount: decisions.filter((d) => d.state !== 'COMMENTED').length,
+        myVote: requestedAgain
+          ? 0
+          : myState === 'APPROVED'
+            ? 10
+            : myState === 'CHANGES_REQUESTED'
+              ? -10
+              : 0,
+        commentCount: threads.size,
+        unresolvedCommentCount: [...threads.values()].filter((thread) => !thread.isResolved).length
+      }
+    },
+    async changeState(pull_number: number, head: string, action: GitHubPrAction) {
+      const pr = await get(pull_number)
+      if (
+        !['draft', 'ready', 'close', 'reopen'].includes(action) ||
+        pr.merged_at ||
+        pr.head.sha !== head ||
+        pr.state !== (action === 'reopen' ? 'closed' : 'open') ||
+        (action === 'draft' && pr.draft) ||
+        (action === 'ready' && !pr.draft)
+      )
+        throw new Error(
+          'This GitHub PR changed or the action is unavailable. Refresh before trying again.'
+        )
+      if (action === 'close' || action === 'reopen') {
+        const state = action === 'close' ? 'closed' : 'open'
+        const { data } = await api.pulls.update({ ...repository, pull_number, state })
+        if (data.state !== state)
+          throw new Error('GitHub did not confirm the PR status. Refresh to check it.')
+        return mapPullRequest(data)
+      }
+      const draft = action === 'draft'
+      const mutation = draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview'
+      const result = await api.graphql<{ update: { pullRequest: { isDraft: boolean } } }>(
+        `mutation ChangeDraft($id:ID!){ update:${mutation}(input:{pullRequestId:$id}){pullRequest{isDraft}} }`,
+        { id: pr.node_id }
+      )
+      if (result.update.pullRequest.isDraft !== draft)
+        throw new Error('GitHub did not confirm the draft change. Refresh to check it.')
+      return mapPullRequest({ ...pr, draft })
+    },
     reply,
     readFile,
     setThreadStatus,
     pendingReview,
+    async assertPublishTarget(number: number, branch: string, head: string) {
+      const pr = await get(number)
+      if (pr.head.repo?.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase())
+        throw new Error(
+          'Cannot publish to a fork or deleted source repository. The fix remains in your local worktree.'
+        )
+      if (pr.state !== 'open' || pr.head.ref !== branch || pr.head.sha !== head)
+        throw new Error(
+          'The GitHub PR changed. Refresh it and check the source branch before publishing.'
+        )
+    },
+    async replyAndResolve(number: number, id: number, text: string) {
+      await reply(number, `inline:${id}`, text)
+      try {
+        await setThreadStatus(number, id, 'fixed')
+        return { resolved: true, warning: null }
+      } catch (error) {
+        return {
+          resolved: false,
+          warning: `Reply posted. GitHub could not resolve the thread. Use Resolve without replying again. ${error instanceof Error ? error.message : String(error)}`
+        }
+      }
+    },
     async submitReview(
       pull_number: number,
       head: string,
@@ -657,11 +752,9 @@ export function githubRepository(token: string, owner: string, repo: string) {
       await api.pulls.list({ ...repository, per_page: 1 })
       return data.login
     },
-    async listPullRequests() {
-      return api.paginate(
-        api.pulls.list,
-        { ...repository, state: 'open', per_page: 100 },
-        (response) => response.data.map(mapPullRequest)
+    async listPullRequests(state: 'open' | 'closed' = 'open') {
+      return api.paginate(api.pulls.list, { ...repository, state, per_page: 100 }, (response) =>
+        response.data.filter((pr) => !pr.merged_at).map(mapPullRequest)
       )
     },
     async getPullRequest(number: number) {

@@ -18,11 +18,13 @@ const expectedCommit =
 test('launches the BotSpector desktop shell', async () => {
   const userDataDir = mkdtempSync(join(tmpdir(), 'botspector-smoke-'))
   const executablePath = process.env.BOTSPECTOR_EXECUTABLE
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
   const app = await electron.launch({
     ...(executablePath ? { executablePath } : { args: ['.'] }),
     cwd: process.cwd(),
     env: {
-      ...process.env,
+      ...env,
       BOTSPECTOR_USER_DATA_DIR: userDataDir,
       ELECTRON_DISABLE_SECURITY_WARNINGS: 'true'
     }
@@ -206,10 +208,29 @@ test('launches the BotSpector desktop shell', async () => {
     expect(JSON.stringify(invalidCopies.settings)).not.toContain('web-credential-for-smoke-test')
 
     await app.evaluate(() => {
+      const pull = {
+        number: 42,
+        node_id: 'pr-node',
+        title: 'GitHub change',
+        user: { login: 'author' },
+        state: 'open',
+        draft: false,
+        requested_reviewers: [{ login: 'reviewer' }],
+        html_url: 'https://github.com/org/site/pull/42',
+        updated_at: '2026-01-01T00:00:00Z',
+        head: { ref: 'topic', sha: 'abc' },
+        base: { ref: 'main', sha: 'def' },
+        changed_files: 1
+      }
       globalThis.fetch = async (input, init) => {
         const url = new URL(String(input))
         if (url.origin !== 'https://api.github.com') throw new Error('Unexpected API host')
         if (url.pathname === '/graphql') {
+          const { query } = JSON.parse(String(init?.body))
+          if (query.startsWith('mutation ChangeDraft')) {
+            pull.draft = query.includes('convertPullRequestToDraft')
+            return Response.json({ data: { update: { pullRequest: { isDraft: pull.draft } } } })
+          }
           if (JSON.parse(String(init?.body)).query.startsWith('mutation')) {
             return Response.json({ data: { update: { thread: { isResolved: true } } } })
           }
@@ -271,8 +292,10 @@ test('launches the BotSpector desktop shell', async () => {
             user: { login: 'author' },
             created_at: '2026-01-03T00:00:00Z'
           })
-        if (url.pathname === '/repos/org/site/pulls/42')
-          return Response.json({ head: { sha: 'abc' }, base: { sha: 'def' }, changed_files: 1 })
+        if (url.pathname === '/repos/org/site/pulls/42') {
+          if (init?.method === 'PATCH') pull.state = JSON.parse(String(init.body)).state
+          return Response.json(pull)
+        }
         if (url.pathname === '/repos/org/site/pulls/42/files')
           return Response.json([
             {
@@ -284,18 +307,9 @@ test('launches the BotSpector desktop shell', async () => {
             }
           ])
         if (url.pathname === '/repos/org/site/pulls')
-          return Response.json([
-            {
-              number: 42,
-              title: 'GitHub change',
-              user: { login: 'author' },
-              state: 'open',
-              html_url: 'https://github.com/org/site/pull/42',
-              updated_at: '2026-01-01T00:00:00Z',
-              head: { ref: 'topic', sha: 'abc' },
-              base: { ref: 'main', sha: 'def' }
-            }
-          ])
+          return Response.json(
+            (url.searchParams.get('state') ?? 'open') === pull.state ? [pull] : []
+          )
         throw new Error(`Unexpected request: ${url.pathname}`)
       }
     })
@@ -318,9 +332,35 @@ test('launches the BotSpector desktop shell', async () => {
     )
     expect(queue).toMatchObject({
       ok: true,
-      data: [{ adoPrId: 42, title: 'GitHub change', headCommit: 'abc' }]
+      data: [
+        {
+          adoPrId: 42,
+          title: 'GitHub change',
+          headCommit: 'abc',
+          unresolvedCommentCount: 1,
+          githubReviewers: { requested: ['reviewer'] }
+        }
+      ]
     })
     if (!queue.ok) throw new Error(queue.error)
+    const states = await window.evaluate(async (id) => {
+      const api = (globalThis as typeof globalThis & { api: PreloadApi }).api
+      const draft = await api.changeGitHubState(id, 'abc', 'draft')
+      const ready = await api.changeGitHubState(id, 'abc', 'ready')
+      const close = await api.changeGitHubState(id, 'abc', 'close')
+      const active = await api.listCachedPullRequests()
+      const closed = await api.listClosedGitHubPrs()
+      const reopen = await api.changeGitHubState(id, 'abc', 'reopen')
+      return { draft, ready, close, active, closed, reopen }
+    }, queue.data[0].id)
+    expect(states).toMatchObject({
+      draft: { ok: true, data: { isDraft: true } },
+      ready: { ok: true, data: { isDraft: false } },
+      close: { ok: true, data: { status: 'closed' } },
+      active: { ok: true, data: [] },
+      closed: { ok: true, data: [{ id: queue.data[0].id }] },
+      reopen: { ok: true, data: { status: 'active' } }
+    })
     const replies = await window.evaluate(async (id) => {
       const api = (globalThis as typeof globalThis & { api: PreloadApi }).api
       const comments = await api.getPrComments(id)

@@ -4,6 +4,7 @@ import type {
   Finding,
   FindingStatus,
   GitHubReviewDraft,
+  GitHubPrAction,
   GitHubReviewEvent,
   PendingGitHubReview,
   OpenCodeHandoff,
@@ -172,7 +173,12 @@ export function ReviewDetail({
       window.api.getReviewHistory(prId),
       window.api.getOpenCodeHandoffs(prId)
     ])
-    if (prRes.ok) setPr(prRes.data)
+    if (prRes.ok)
+      setPr((current) =>
+        current?.id === prId && prRes.data && current.githubReviewers
+          ? { ...prRes.data, githubReviewers: current.githubReviewers }
+          : prRes.data
+      )
     if (postedRes.ok) setPostedComments(postedRes.data)
     if (historyRes.ok) setReviewHistory(historyRes.data)
     if (handoffsRes.ok) setOpenCodeHandoffs(handoffsRes.data)
@@ -232,8 +238,17 @@ export function ReviewDetail({
   // Fetch live Azure DevOps state (status, draft, reviewer votes) separately so
   // its network latency doesn't hold up the main review load.
   useEffect(() => {
-    if (github) return
     let active = true
+    if (github) {
+      void window.api.refreshPullRequest(prId).then((res) => {
+        if (!active) return
+        if (res.ok) setPr(res.data)
+        else setError(res.error)
+      })
+      return () => {
+        active = false
+      }
+    }
     void window.api.getAdoDetails(prId).then((res) => {
       if (active && res.ok) setAdoDetails(res.data)
     })
@@ -369,6 +384,20 @@ export function ReviewDetail({
       }
     } else setError(prRes.error)
     if (adoRes?.ok) setAdoDetails(adoRes.data)
+  }
+
+  async function changeGitHubState(action: GitHubPrAction, label: string): Promise<void> {
+    if (!pr || refreshingPr || !window.confirm(`${label} on GitHub?\n\n#${pr.adoPrId} ${pr.title}`))
+      return
+    setRefreshingPr(true)
+    setError(null)
+    try {
+      const result = await window.api.changeGitHubState(prId, pr.headCommit, action)
+      if (result.ok) setPr({ ...result.data, githubReviewers: pr.githubReviewers })
+      else setError(result.error)
+    } finally {
+      setRefreshingPr(false)
+    }
   }
 
   async function explainPr(): Promise<void> {
@@ -632,6 +661,66 @@ export function ReviewDetail({
             </a>
           </div>
 
+          {github && (
+            <div className="ado-panel">
+              <div className="ado-panel-row">
+                <span className={`ado-status-badge ${pr.status}`}>
+                  {pr.status === 'active'
+                    ? pr.isDraft
+                      ? 'Draft'
+                      : 'Open'
+                    : pr.status === 'completed'
+                      ? 'Merged'
+                      : 'Closed'}
+                </span>
+                {pr.githubReviewers?.decisions.map(({ login, state }) => (
+                  <span className="small" key={login}>
+                    {login}:{' '}
+                    {state === 'APPROVED'
+                      ? 'Approved'
+                      : state === 'CHANGES_REQUESTED'
+                        ? 'Requested changes'
+                        : 'Commented'}
+                  </span>
+                ))}
+                {!!pr.githubReviewers?.requested.length && (
+                  <span className="muted small">
+                    Review requested: {pr.githubReviewers.requested.join(', ')}
+                  </span>
+                )}
+              </div>
+              {pr.status !== 'completed' && (
+                <div className="ado-panel-row">
+                  {pr.status === 'active' && (
+                    <button
+                      className="btn"
+                      disabled={refreshingPr || submittingReview}
+                      onClick={() =>
+                        void changeGitHubState(
+                          pr.isDraft ? 'ready' : 'draft',
+                          pr.isDraft ? 'Mark ready for review' : 'Convert to draft'
+                        )
+                      }
+                    >
+                      {pr.isDraft ? 'Mark ready for review' : 'Convert to draft'}
+                    </button>
+                  )}
+                  <button
+                    className="btn"
+                    disabled={refreshingPr || submittingReview}
+                    onClick={() =>
+                      void changeGitHubState(
+                        pr.status === 'closed' ? 'reopen' : 'close',
+                        pr.status === 'closed' ? 'Reopen PR' : 'Close PR'
+                      )
+                    }
+                  >
+                    {pr.status === 'closed' ? 'Reopen PR' : 'Close PR'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {github && pr.status === 'active' && (
             <GitHubReviewForm
               key={`${pr.id}:${pr.headCommit}`}
@@ -639,10 +728,13 @@ export function ReviewDetail({
               drafts={drafts}
               queued={queued}
               updateQueue={updateQueue}
-              busy={submittingReview || savingQueue}
+              busy={submittingReview || savingQueue || refreshingPr}
               setBusy={setSubmittingReview}
               own={pr.author.toLowerCase() === myIdentity.toLowerCase()}
-              onSubmitted={load}
+              onSubmitted={async () => {
+                await load()
+                await refreshPr()
+              }}
             />
           )}
           {adoDetails && (
@@ -790,7 +882,6 @@ export function ReviewDetail({
       {/* Chat tab stays mounted so its conversation survives tab switches. */}
       <div style={{ display: tab === 'chat' ? 'block' : 'none' }}>
         <ChatTab
-          github={github}
           prId={prId}
           model={defaultModel}
           localCheckoutConfigured={localCheckoutConfigured}

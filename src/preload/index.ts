@@ -14,6 +14,7 @@ import type {
   FindingStatus,
   FindingThreadResolutionResult,
   GitHubReviewDraft,
+  GitHubPrAction,
   GitHubReviewEvent,
   GitHubReviewResult,
   PendingGitHubReview,
@@ -72,7 +73,7 @@ const api = {
   deleteRepositoryProfile: (profileId: string): Promise<IpcResult<Settings>> =>
     ipcRenderer.invoke(IPC.repositoryProfileDelete, profileId),
   chooseRepositoryCheckout: (
-    repository: Pick<RepositoryProfileInput, 'adoOrg' | 'adoProject' | 'adoRepo'>
+    repository: Pick<RepositoryProfileInput, 'provider' | 'adoOrg' | 'adoProject' | 'adoRepo'>
   ): Promise<IpcResult<string | null>> =>
     ipcRenderer.invoke(IPC.repositoryChooseCheckout, repository),
   detectIdentity: (profileId: string, organization: string): Promise<IpcResult<string>> =>
@@ -120,6 +121,13 @@ const api = {
     ipcRenderer.invoke(IPC.prGet, prId),
   refreshPullRequest: (prId: number): Promise<IpcResult<PullRequest | null>> =>
     ipcRenderer.invoke(IPC.prRefresh, prId),
+  changeGitHubState: (
+    prId: number,
+    head: string,
+    action: GitHubPrAction
+  ): Promise<IpcResult<PullRequest>> => ipcRenderer.invoke(IPC.prGitHubState, prId, head, action),
+  listClosedGitHubPrs: (): Promise<IpcResult<PullRequest[]>> =>
+    ipcRenderer.invoke(IPC.prGitHubClosed),
   getReview: (prId: number): Promise<IpcResult<Review | null>> =>
     ipcRenderer.invoke(IPC.prGetReview, prId),
   setReviewStatus: (prId: number, status: ReviewStatus): Promise<IpcResult<PullRequest | null>> =>

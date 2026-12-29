@@ -61,7 +61,19 @@ Copilot selects the review backend, not a GitHub repository connection.
   Check the selected comments, locations and commit
   before confirming. GitHub receives one review. Unchecked drafts stay local;
   file-only comments must be posted individually. On your own PRs and drafts
-  you can only comment. OpenCode handoffs are not yet available for GitHub.
+  you can only comment.
+  The queue shows approvals and unresolved review threads. **My review requested**
+  filters direct requests to your GitHub account. Open a PR to see reviewer
+  decisions and outstanding user and team requests, convert it to a draft,
+  mark it ready, or close it. Use **Show closed PRs** to find unmerged PRs to
+  reopen. GitHub permissions and repository rules apply.
+
+  To use **Open in OpenCode**, select a local checkout in the repository
+  settings. Both fetch and push URLs for `origin` must match the GitHub
+  repository (HTTPS or SSH). BotSpector uses Git's own authentication for
+  fetches and pushes, not the review token. Fork PRs can be worked on locally,
+  but BotSpector only publishes to branches in the configured repository.
+
 - **Azure DevOps** is accessed through the official Microsoft
   [`@azure-devops/mcp`](https://github.com/microsoft/azure-devops-mcp) MCP server,
   spawned by the app and authenticated with a **Personal Access Token (PAT)**.

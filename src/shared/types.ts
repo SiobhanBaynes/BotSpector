@@ -104,7 +104,16 @@ export interface GitHubReviewResult {
   warning: string | null
 }
 
+export type GitHubPrAction = 'draft' | 'ready' | 'close' | 'reopen'
+
+export interface GitHubReviewers {
+  unavailable?: boolean
+  requested: string[]
+  decisions: { login: string; state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' }[]
+}
+
 export interface PullRequest {
+  githubReviewers?: GitHubReviewers
   id: number
   adoPrId: number
   repo: string

@@ -18,6 +18,7 @@ import type {
   FindingStatus,
   FindingThreadResolutionResult,
   GitHubReviewDraft,
+  GitHubPrAction,
   GitHubReviewEvent,
   GitHubReviewResult,
   PendingGitHubReview,
@@ -66,7 +67,6 @@ import {
   fetchFileContent,
   fetchImageAsDataUrl,
   fetchPullRequestComments,
-  getPullRequestContext,
   replyAndResolvePullRequestThread,
   replyToPullRequestThread,
   postPullRequestComment
@@ -199,9 +199,12 @@ async function ensureOpenCodeHandoff(
   if (!profile?.localCheckoutPath) {
     throw new Error('Choose a local checkout for this repository in Settings first.')
   }
-  await assertPullRequestUsesConfiguredRepository(pullRequest.adoPrId)
+  const github = currentGitHub()
+  if (!github) await assertPullRequestUsesConfiguredRepository(pullRequest.adoPrId)
   const checkoutPath = await validateRepositoryCheckout(profile.localCheckoutPath, profile)
-  const context = await getPullRequestContext(pullRequest.adoPrId)
+  const context = await (
+    github?.review(pullRequest.headCommit) ?? azureDevOps
+  ).getPullRequestContext(pullRequest.adoPrId)
   const seed = buildOpenCodeSeed({
     pullRequest,
     pullRequestContext: context.summary,
@@ -213,6 +216,7 @@ async function ensureOpenCodeHandoff(
   const created = await createOpenCodeSession({
     executablePath,
     checkoutPath,
+    github: !!github,
     worktreesRoot: join(app.getPath('userData'), 'opencode-worktrees'),
     pullRequest,
     seed,
@@ -387,9 +391,12 @@ export function registerIpcHandlers(): void {
           throw new Error('Choose an existing PAT or enter a new PAT, not both.')
         }
         if (pat || patSourceProfileId) secrets.assertSecureStorageAvailable()
+        const localCheckoutPath = input.localCheckoutPath?.trim()
+        const normalizedCheckout = localCheckoutPath
+          ? await validateRepositoryCheckout(localCheckoutPath, input)
+          : ''
         if (input.provider === 'github') {
-          if (patSourceProfileId || input.localCheckoutPath)
-            throw new Error('GitHub requires a separate repository token and no local checkout.')
+          if (patSourceProfileId) throw new Error('GitHub requires a separate repository token.')
           const token = pat || (profileId && secrets.getGitHubPat(profileId))
           if (!token) throw new Error('Enter a GitHub repository token.')
           const login = await githubRepository(
@@ -397,7 +404,11 @@ export function registerIpcHandlers(): void {
             input.adoOrg.trim(),
             input.adoRepo.trim()
           ).validate()
-          const saved = repo.saveRepositoryProfile(profileId, { ...input, myIdentity: login })
+          const saved = repo.saveRepositoryProfile(profileId, {
+            ...input,
+            localCheckoutPath: normalizedCheckout,
+            myIdentity: login
+          })
           if (pat) secrets.setGitHubPat(saved.id, pat)
           return ok(readSettings())
         }
@@ -412,10 +423,6 @@ export function registerIpcHandlers(): void {
           pat = secrets.getAdoPat(patSourceProfileId) ?? ''
           if (!pat) throw new Error('The selected repository profile has no available PAT to copy.')
         }
-        const localCheckoutPath = input.localCheckoutPath?.trim()
-        const normalizedCheckout = localCheckoutPath
-          ? await validateRepositoryCheckout(localCheckoutPath, input)
-          : ''
         const saved = repo.saveRepositoryProfile(profileId, {
           ...input,
           localCheckoutPath: normalizedCheckout
@@ -435,7 +442,10 @@ export function registerIpcHandlers(): void {
     IPC.repositoryChooseCheckout,
     async (
       _e,
-      expectedRepository: Pick<RepositoryProfileInput, 'adoOrg' | 'adoProject' | 'adoRepo'>
+      expectedRepository: Pick<
+        RepositoryProfileInput,
+        'provider' | 'adoOrg' | 'adoProject' | 'adoRepo'
+      >
     ): Promise<IpcResult<string | null>> => {
       try {
         const result = await dialog.showOpenDialog({
@@ -680,6 +690,24 @@ export function registerIpcHandlers(): void {
     }
   })
 
+  ipcMain.handle(IPC.prGitHubClosed, async (): Promise<IpcResult<PullRequest[]>> => {
+    try {
+      const profile = repo.getActiveRepositoryProfile()
+      const github = currentGitHub()
+      if (!profile || !github) throw new Error('Select a GitHub repository.')
+      const closed = await github.listPullRequests('closed')
+      return ok(
+        closed.map((pr) => {
+          const id = repo.upsertPullRequest({ ...pr, repo: profile.id })
+          const saved = repo.getPullRequest(id)
+          if (!saved) throw new Error('Could not load the closed PR.')
+          return saved
+        })
+      )
+    } catch (e) {
+      return fail(e)
+    }
+  })
   ipcMain.handle(IPC.prList, async (): Promise<IpcResult<PullRequest[]>> => {
     try {
       const activeProfile = repo.getActiveRepositoryProfile()
@@ -712,7 +740,31 @@ export function registerIpcHandlers(): void {
             }
           }
         )
-        if (github) return ok(repo.listPullRequests(activeProfile.id))
+        if (github) {
+          const queue = repo.listPullRequests(activeProfile.id)
+          const requested = new Map(
+            prs.map((item) => [item.adoPrId, 'requested' in item ? item.requested : []])
+          )
+          await mapWithConcurrency(queue, 4, async (pr) => {
+            const users = requested.get(pr.adoPrId)
+            if (!users) return
+            try {
+              const activity = await github.reviewActivity(
+                pr.adoPrId,
+                users,
+                activeProfile.myIdentity
+              )
+              repo.updatePrAdoMeta(pr.id, { ...activity, isDraft: pr.isDraft })
+              Object.assign(pr, activity)
+            } catch (error) {
+              logger.warn(`Could not refresh GitHub review activity for PR #${pr.adoPrId}`, {
+                error: (error as Error).message
+              })
+              pr.githubReviewers = { requested: users, decisions: [], unavailable: true }
+            }
+          })
+          return ok(queue)
+        }
         // Refresh the authoritative head commit for already-reviewed PRs so the
         // list can flag those that changed since review. The list tool's commit
         // field is unreliable, so use the same per-PR source the reviewer uses.
@@ -786,9 +838,7 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  // Force-refresh a PR from Azure DevOps: title, description, branches, status,
-  // draft flag, head commit and cached list metadata. Wired to the Refresh
-  // button on the review detail page so edits made in Azure DevOps flow back.
+  // Refresh the PR summary and cached queue metadata from the current provider.
   handlePullRequest(
     IPC.prRefresh,
     async (_e, prId: number): Promise<IpcResult<PullRequest | null>> => {
@@ -798,9 +848,16 @@ export function registerIpcHandlers(): void {
         const github = currentGitHub()
         if (github) {
           const latest = await github.getPullRequest(existing.adoPrId)
+          const activity = await github.reviewActivity(
+            existing.adoPrId,
+            latest.requested,
+            repo.getCurrentRepositoryProfile()?.myIdentity ?? ''
+          )
           repo.updatePullRequestSummary(prId, latest)
           repo.updatePullRequestHeadCommit(prId, latest.headCommit)
-          return ok(repo.getPullRequest(prId))
+          repo.updatePrAdoMeta(prId, { ...activity, isDraft: latest.isDraft })
+          const updated = repo.getPullRequest(prId)
+          return ok(updated ? { ...updated, ...activity } : null)
         }
 
         // Fetch the mutable PR fields, head commit and ADO metadata in parallel
@@ -891,6 +948,36 @@ export function registerIpcHandlers(): void {
   // File-wide findings should not trigger another Copilot call on every draft edit or reopen.
   const checkedLines = new Map<number, string>()
   const submittingReviews = new Set<number>()
+  handlePullRequest(
+    IPC.prGitHubState,
+    async (
+      _e,
+      prId: number,
+      head: string,
+      action: GitHubPrAction
+    ): Promise<IpcResult<PullRequest>> => {
+      try {
+        const pr = repo.getPullRequest(prId)
+        const github = currentGitHub()
+        if (!pr || !github || !head || head !== pr.headCommit)
+          throw new Error('Refresh the GitHub PR before changing its state.')
+        if (submittingReviews.has(prId))
+          throw new Error('Wait for the review submission to finish.')
+        const latest = await github.changeState(pr.adoPrId, head, action)
+        repo.upsertPullRequest({
+          ...latest,
+          repo: pr.repo,
+          approvals: pr.approvals,
+          reviewerCount: pr.reviewerCount
+        })
+        const updated = repo.getPullRequest(prId)
+        if (!updated) throw new Error('GitHub was updated. Refresh to load the new state.')
+        return ok(updated)
+      } catch (e) {
+        return fail(e)
+      }
+    }
+  )
   handlePullRequest(
     IPC.prSetReviewQueued,
     (_e, prId: number, ids: number[], queued: boolean): IpcResult<null> => {
@@ -2004,6 +2091,7 @@ export function registerIpcHandlers(): void {
         if (!profile)
           throw new Error('Could not find the repository profile for this pull request.')
         await validateRepositoryCheckout(handoff.worktreePath, profile)
+        await currentGitHub()?.assertPublishTarget(pr.adoPrId, pr.sourceBranch, pr.headCommit)
         const result = await commitOpenCodeToPullRequest(
           {
             worktreePath: handoff.worktreePath,
@@ -2249,7 +2337,8 @@ export function registerIpcHandlers(): void {
         const pr = review ? repo.getPullRequest(review.prId) : null
         if (!pr) throw new Error('Could not find the pull request for this finding')
 
-        const result = await replyAndResolvePullRequestThread(
+        const github = currentGitHub()
+        const result = await (github?.replyAndResolve ?? replyAndResolvePullRequestThread)(
           pr.adoPrId,
           finding.comment.adoThreadId,
           text
@@ -2258,7 +2347,7 @@ export function registerIpcHandlers(): void {
         try {
           await syncCommentThreads(pr.id)
         } catch (error) {
-          const syncWarning = `Azure DevOps was updated, but BotSpector could not refresh the thread. ${error instanceof Error ? error.message : String(error)}`
+          const syncWarning = `${github ? 'GitHub' : 'Azure DevOps'} was updated, but BotSpector could not refresh the thread. ${error instanceof Error ? error.message : String(error)}`
           warning = warning ? `${warning} ${syncWarning}` : syncWarning
         }
         logger.info(`commented on finding ${finding.publicId} thread`, {

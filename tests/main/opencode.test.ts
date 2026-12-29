@@ -20,7 +20,8 @@ import {
 const execFileAsync = promisify(execFile)
 
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
+  const location = cwd.endsWith('.git') ? ['--git-dir', cwd] : ['-C', cwd]
+  const { stdout } = await execFileAsync('git', [...location, ...args], { encoding: 'utf8' })
   return stdout.trim()
 }
 
@@ -67,6 +68,22 @@ const pullRequest: PullRequest = {
 }
 
 describe('OpenCode handoff context', () => {
+  it('validates both GitHub origin URLs before handing off a checkout', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'botspector-github-origin-'))
+    const profile = { provider: 'github' as const, adoOrg: 'Org', adoRepo: 'repo', adoProject: '' }
+    try {
+      await git(root, ['init'])
+      await git(root, ['remote', 'add', 'origin', 'https://github.com/org/Repo.git'])
+      await git(root, ['remote', 'set-url', '--push', 'origin', 'git@github.com:org/repo.git'])
+      await expect(validateRepositoryCheckout(root, profile)).resolves.toBe(await realpath(root))
+      await git(root, ['remote', 'set-url', '--push', 'origin', 'git@github.com:fork/repo.git'])
+      await expect(validateRepositoryCheckout(root, profile)).rejects.toThrow('push destination')
+      await git(root, ['remote', 'set-url', 'origin', 'https://github.com.example.org/org/repo'])
+      await expect(validateRepositoryCheckout(root, profile)).rejects.toThrow('fetch URL')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('validates the complete Azure DevOps fetch and push destinations', async () => {
     const root = await mkdtemp(join(tmpdir(), 'botspector-opencode-remote-'))
     try {

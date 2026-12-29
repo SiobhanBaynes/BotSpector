@@ -509,13 +509,90 @@ describe('GitHub repository access', () => {
     expect(request).toHaveBeenCalledTimes(2)
   })
 
+  it('preserves decisions across comments and keeps a requested re-review actionable', async () => {
+    const request = discussionApi()
+    request.mockResolvedValueOnce(
+      Response.json([
+        { user: { login: 'Sam' }, state: 'CHANGES_REQUESTED' },
+        { user: { login: 'sam' }, state: 'APPROVED' },
+        { user: { login: 'sam' }, state: 'COMMENTED' },
+        { user: { login: 'other' }, state: 'DISMISSED' }
+      ])
+    )
+    const activity = await githubRepository('test', 'org', 'one').reviewActivity(12, ['sam'], 'Sam')
+    expect(activity).toMatchObject({
+      approvals: 1,
+      myVote: 0,
+      reviewerCount: 1,
+      commentCount: 1,
+      unresolvedCommentCount: 1,
+      githubReviewers: { requested: ['sam'], decisions: [{ login: 'sam', state: 'APPROVED' }] }
+    })
+  })
+
+  it('blocks publication to a same-named fork branch or a moved PR', async () => {
+    const request = mockApi()
+    const github = githubRepository('test', 'org', 'one')
+    for (const full_name of ['fork/one', 'org/one', 'org/one'])
+      request.mockResolvedValueOnce(
+        Response.json({ ...pr, head: { ...pr.head, repo: { full_name } } })
+      )
+    await expect(github.assertPublishTarget(12, 'topic', 'abc')).rejects.toThrow('fork')
+    await expect(github.assertPublishTarget(12, 'topic', 'old')).rejects.toThrow('changed')
+    await expect(github.assertPublishTarget(12, 'topic', 'abc')).resolves.toBeUndefined()
+  })
+
+  it.each(['draft', 'ready'] as const)('uses the PR node ID to mark a PR %s', async (action) => {
+    const draft = action === 'draft'
+    const request = mockApi()
+      .mockResolvedValueOnce(Response.json({ ...pr, node_id: 'node', draft: !draft }))
+      .mockResolvedValueOnce(
+        Response.json({ data: { update: { pullRequest: { isDraft: draft } } } })
+      )
+    await expect(
+      githubRepository('test', 'org', 'one').changeState(12, 'abc', action)
+    ).resolves.toMatchObject({ isDraft: draft })
+    const body = JSON.parse(String(request.mock.calls[1][1]?.body))
+    expect(body.variables.id).toBe('node')
+    expect(body.query).toContain(
+      draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview'
+    )
+  })
+
+  it.each(['close', 'reopen'] as const)('updates the GitHub PR state for %s', async (action) => {
+    const state = action === 'close' ? 'closed' : 'open'
+    const request = mockApi()
+      .mockResolvedValueOnce(
+        Response.json({ ...pr, state: state === 'closed' ? 'open' : 'closed' })
+      )
+      .mockResolvedValueOnce(Response.json({ ...pr, state }))
+    await githubRepository('test', 'org', 'one').changeState(12, 'abc', action)
+    expect(request.mock.calls[1][1]?.method).toBe('PATCH')
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ state })
+  })
+
+  it('never reopens merged or stale PRs', async () => {
+    const request = mockApi()
+      .mockResolvedValueOnce(Response.json({ ...pr, state: 'closed', merged_at: '2026-01-01' }))
+      .mockResolvedValueOnce(Response.json({ ...pr, state: 'closed' }))
+    const github = githubRepository('test', 'org', 'one')
+    for (const head of ['abc', 'old'])
+      await expect(github.changeState(12, head, 'reopen')).rejects.toThrow('changed')
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('maps open PR numbers, head commits and draft status into the review queue', async () => {
     const request = mockApi()
-    request.mockResolvedValueOnce(Response.json([pr]))
+    request.mockResolvedValueOnce(
+      Response.json([
+        { ...pr, requested_reviewers: [{ login: 'jo' }], requested_teams: [{ slug: 'core' }] }
+      ])
+    )
     const github = githubRepository('test', 'org', 'one')
     expect(await github.listPullRequests()).toMatchObject([
       {
         adoPrId: 12,
+        requested: ['jo', '@core'],
         author: 'reviewer',
         headCommit: 'abc',
         status: 'active',

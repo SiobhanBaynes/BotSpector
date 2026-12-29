@@ -390,7 +390,7 @@ export function upsertPullRequest(
     .prepare(
       `INSERT INTO pull_requests
          (ado_pr_id, repo, title, description, author, status, url, source_branch, target_branch, head_commit, is_draft, approvals, reviewer_count, updated_at, active)
-       VALUES (@adoPrId, @repo, @title, @description, @author, @status, @url, @sourceBranch, @targetBranch, @headCommit, @isDraft, @approvals, @reviewerCount, @updatedAt, 1)
+       VALUES (@adoPrId, @repo, @title, @description, @author, @status, @url, @sourceBranch, @targetBranch, @headCommit, @isDraft, @approvals, @reviewerCount, @updatedAt, @active)
        ON CONFLICT(ado_pr_id, repo) DO UPDATE SET
          title = excluded.title,
          description = CASE WHEN excluded.description != '' THEN excluded.description ELSE pull_requests.description END,
@@ -404,14 +404,12 @@ export function upsertPullRequest(
          approvals = excluded.approvals,
          reviewer_count = excluded.reviewer_count,
          updated_at = excluded.updated_at,
-         active = 1`
+         active = excluded.active RETURNING id`
     )
-    .run({ ...pr, isDraft: pr.isDraft ? 1 : 0 })
-  if (result.lastInsertRowid) return Number(result.lastInsertRowid)
-  const row = db
-    .prepare('SELECT id FROM pull_requests WHERE ado_pr_id = ? AND repo = ?')
-    .get(pr.adoPrId, pr.repo) as { id: number }
-  return row.id
+    .get({ ...pr, isDraft: pr.isDraft ? 1 : 0, active: pr.status === 'closed' ? 0 : 1 }) as {
+    id: number
+  }
+  return result.id
 }
 
 /** Update the cached Azure DevOps comment-thread count for a PR. */

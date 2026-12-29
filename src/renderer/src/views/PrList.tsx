@@ -63,6 +63,7 @@ function matchesFilters(pr: PullRequest, filters: Filters, myIdentity: string): 
     if (!mine && !filters.showNotMine) return false
   }
   if (filters.excludeDrafts && pr.isDraft) return false
+  if (pr.githubReviewers?.unavailable) return true
   if (filters.approved1 && pr.approvals < 1) return false
   if (filters.approved2 && pr.approvals < 2) return false
   if (filters.openComments && pr.unresolvedCommentCount < 1) return false
@@ -73,7 +74,7 @@ function isMine(pr: PullRequest, myIdentity: string): boolean {
   const id = myIdentity.trim().toLowerCase()
   if (!id) return false
   const author = pr.author.toLowerCase()
-  return author === id || author.includes(id) || id.includes(author)
+  return author === id || (!pr.githubReviewers && (author.includes(id) || id.includes(author)))
 }
 
 // A PR you've explicitly chosen not to review; parked out of the main queue.
@@ -84,7 +85,7 @@ function isDeclined(pr: PullRequest): boolean {
 // A PR you've already voted "approve" (or "approve with suggestions") on in
 // Azure DevOps — done from your side, so parked out of the actionable queues.
 function isApprovedByMe(pr: PullRequest): boolean {
-  return pr.myVote >= 5
+  return !pr.githubReviewers?.unavailable && pr.myVote >= 5
 }
 
 // True when the source branch has moved on since we captured the reviewed commit.
@@ -125,6 +126,23 @@ function byUnreviewedThenOldest(a: PullRequest, b: PullRequest): number {
 
 export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
   const [prs, setPrs] = useState<PullRequest[]>([])
+  const [closed, setClosed] = useState<PullRequest[] | null>(null)
+  const [loadingClosed, setLoadingClosed] = useState(false)
+  const [requestedOnly, setRequestedOnly] = useState(false)
+  async function toggleClosed(): Promise<void> {
+    if (closed) {
+      setClosed(null)
+      return
+    }
+    setLoadingClosed(true)
+    try {
+      const res = await window.api.listClosedGitHubPrs()
+      if (res.ok) setClosed(res.data)
+      else setError(res.error)
+    } finally {
+      setLoadingClosed(false)
+    }
+  }
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null)
@@ -141,28 +159,31 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
 
   const toggleFilter = (key: keyof Filters): void => setFilters((f) => ({ ...f, [key]: !f[key] }))
 
-  const refresh = useCallback(async (silent = false): Promise<void> => {
-    if (refreshing.current) return
-    refreshing.current = true
-    if (silent) setBgBusy(true)
-    else setLoading(true)
-    try {
-      const res = await window.api.listPullRequests()
-      if (res.ok) {
-        setPrs(res.data)
-        setError(null)
-        setLastRefreshed(new Date())
-      } else if (!silent) {
-        setError(res.error)
+  const refresh = useCallback(
+    async (silent = false): Promise<void> => {
+      if (refreshing.current) return
+      refreshing.current = true
+      if (silent) setBgBusy(true)
+      else setLoading(true)
+      try {
+        const res = await window.api.listPullRequests()
+        if (res.ok) {
+          setPrs(res.data)
+          setError(null)
+          setLastRefreshed(new Date())
+        } else if (!silent || github) {
+          setError(res.error)
+        }
+      } catch (e) {
+        if (!silent || github) setError((e as Error).message)
+      } finally {
+        refreshing.current = false
+        if (silent) setBgBusy(false)
+        else setLoading(false)
       }
-    } catch (e) {
-      if (!silent) setError((e as Error).message)
-    } finally {
-      refreshing.current = false
-      if (silent) setBgBusy(false)
-      else setLoading(false)
-    }
-  }, [])
+    },
+    [github]
+  )
 
   // On mount, render the last synced PRs from the local DB instantly, then
   // refresh from Azure DevOps in the background so the list feels fast.
@@ -218,10 +239,15 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
 
   // Build the review queue: PRs needing re-review first, then in-progress, then
   // oldest first; our own PRs are pulled out into their own section.
-  const enabledFilters = github
-    ? { ...filters, approved1: false, approved2: false, openComments: false }
-    : filters
-  const visible = prs.filter((pr) => matchesFilters(pr, enabledFilters, myIdentity))
+  const visible = prs.filter(
+    (pr) =>
+      matchesFilters(pr, filters, myIdentity) &&
+      (!github ||
+        !requestedOnly ||
+        pr.githubReviewers?.requested.some(
+          (login) => login.toLowerCase() === myIdentity.toLowerCase()
+        ))
+  )
   // Declined PRs are parked in their own (collapsible) section and kept out of
   // every actionable queue below.
   const declined = visible.filter((pr) => isDeclined(pr)).sort(byOldest)
@@ -297,23 +323,39 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
             ]}
           />
         )}
-        {!github && (
-          <FilterDropdown
-            label="Approvals"
-            items={[
-              {
-                label: '1+ approval',
-                active: filters.approved1,
-                onToggle: () => toggleFilter('approved1')
-              },
-              {
-                label: '2+ approvals',
-                active: filters.approved2,
-                onToggle: () => toggleFilter('approved2')
-              }
-            ]}
-          />
+        {github && (
+          <button
+            className={requestedOnly ? 'filter-chip active' : 'filter-chip'}
+            aria-pressed={requestedOnly}
+            onClick={() => setRequestedOnly(!requestedOnly)}
+          >
+            My review requested
+          </button>
         )}
+        {github && (
+          <button
+            className={closed ? 'filter-chip active' : 'filter-chip'}
+            disabled={loadingClosed}
+            onClick={() => void toggleClosed()}
+          >
+            {loadingClosed ? 'Loading closed PRs…' : closed ? 'Hide closed PRs' : 'Show closed PRs'}
+          </button>
+        )}
+        <FilterDropdown
+          label="Approvals"
+          items={[
+            {
+              label: '1+ approval',
+              active: filters.approved1,
+              onToggle: () => toggleFilter('approved1')
+            },
+            {
+              label: '2+ approvals',
+              active: filters.approved2,
+              onToggle: () => toggleFilter('approved2')
+            }
+          ]}
+        />
         <FilterDropdown
           label="Status"
           items={[
@@ -322,29 +364,21 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
               active: filters.excludeDrafts,
               onToggle: () => toggleFilter('excludeDrafts')
             },
-            ...(github
-              ? []
-              : [
-                  {
-                    label: 'Open comments',
-                    active: filters.openComments,
-                    onToggle: () => toggleFilter('openComments')
-                  }
-                ])
+            {
+              label: 'Open comments',
+              active: filters.openComments,
+              onToggle: () => toggleFilter('openComments')
+            }
           ]}
         />
         <FilterDropdown
           label="Show"
           items={[
-            ...(github
-              ? []
-              : [
-                  {
-                    label: `Approved${approvedByMe.length ? ` (${approvedByMe.length})` : ''}`,
-                    active: filters.showApproved,
-                    onToggle: () => toggleFilter('showApproved')
-                  }
-                ]),
+            {
+              label: `Approved${approvedByMe.length ? ` (${approvedByMe.length})` : ''}`,
+              active: filters.showApproved,
+              onToggle: () => toggleFilter('showApproved')
+            },
             {
               label: `Declined${declined.length ? ` (${declined.length})` : ''}`,
               active: filters.showDeclined,
@@ -355,6 +389,26 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
       </div>
 
       {error && <div className="banner err">{error}</div>}
+      {github && prs.some((pr) => pr.githubReviewers?.unavailable) && (
+        <div className="banner warn">
+          Some GitHub review details are unavailable. These PRs are shown without approval or
+          comment filters. Refresh to retry.
+        </div>
+      )}
+      {github &&
+        closed &&
+        (closed.length ? (
+          <PrSection
+            github
+            title="Closed"
+            prs={closed}
+            myIdentity={myIdentity}
+            onOpen={onOpen}
+            onStatus={changeStatus}
+          />
+        ) : (
+          <div className="muted small">No closed, unmerged PRs.</div>
+        ))}
 
       {!loading &&
         !bgBusy &&
@@ -363,8 +417,8 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
         !error && (
           <div className="empty">
             <p>
-              Nothing to review here 👀 — try Refresh, adjust the filters, or check your Azure
-              DevOps settings.
+              Nothing to review here 👀 — try Refresh, adjust the filters, or check your repository
+              settings.
             </p>
           </div>
         )}
@@ -450,7 +504,7 @@ export function PrList({ onOpen, myIdentity, github }: Props): JSX.Element {
         <PrSection
           github={github}
           title="Approved by you"
-          hint="You've already approved these in Azure DevOps"
+          hint={`You've already approved these in ${github ? 'GitHub' : 'Azure DevOps'}`}
           prs={approvedByMe}
           myIdentity={myIdentity}
           onOpen={onOpen}
@@ -503,7 +557,7 @@ function PrSection({
           <col className="col-title" />
           <col className="col-author" />
           <col className="col-branch" />
-          {!github && <col className="col-ado" />}
+          <col className="col-ado" />
           <col className="col-review" />
           <col className="col-actions" />
         </colgroup>
@@ -513,7 +567,7 @@ function PrSection({
             <th>Title</th>
             <th>Author</th>
             <th className="cell-branch">Branch</th>
-            {!github && <th className="cell-ado">Azure DevOps</th>}
+            <th className="cell-ado">{github ? 'GitHub' : 'Azure DevOps'}</th>
             <th>Review</th>
             <th></th>
           </tr>
@@ -525,13 +579,22 @@ function PrSection({
               <td>
                 {pr.title}
                 {pr.isDraft && <span className="ado-tag draft">Draft</span>}
+                {!!pr.githubReviewers?.requested.length && (
+                  <div className="muted small">
+                    Requested: {pr.githubReviewers.requested.join(', ')}
+                  </div>
+                )}
                 {isMine(pr, myIdentity) && <span className="mine-badge">Mine</span>}
               </td>
               <td>{pr.author}</td>
               <td className="mono small cell-branch">
                 {pr.sourceBranch} → {pr.targetBranch}
               </td>
-              {!github && (
+              {pr.githubReviewers?.unavailable ? (
+                <td className="muted small">Unavailable</td>
+              ) : github && pr.status === 'closed' ? (
+                <td>Closed</td>
+              ) : (
                 <td className="small ado-activity cell-ado">
                   <span className="ado-stat" title="Unresolved / total comment threads">
                     💬 {pr.unresolvedCommentCount} / {pr.commentCount}

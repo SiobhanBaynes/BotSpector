@@ -38,6 +38,8 @@ export const IPC = {
   prListCached: 'pr:listCached',
   prGet: 'pr:get',
   prRefresh: 'pr:refresh',
+  prGitHubState: 'pr:githubState',
+  prGitHubClosed: 'pr:githubClosed',
   prGetReview: 'pr:getReview',
   prGetReviewHistory: 'pr:getReviewHistory',
   prGetPostedComments: 'pr:getPostedComments',

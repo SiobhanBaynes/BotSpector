@@ -346,13 +346,18 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
   }
 
   async function chooseLocalCheckout(): Promise<void> {
-    if (!adoOrg.trim() || !adoProject.trim() || !adoRepo.trim()) {
-      setError('Enter the Azure DevOps organization, project, and repository first.')
+    if (!adoOrg.trim() || (!github && !adoProject.trim()) || !adoRepo.trim()) {
+      setError(
+        github
+          ? 'Select a GitHub repository first.'
+          : 'Enter the Azure DevOps organization, project, and repository first.'
+      )
       return
     }
     setBusy(true)
     setError(null)
     const res = await window.api.chooseRepositoryCheckout({
+      provider: github ? 'github' : 'azure',
       adoOrg: adoOrg.trim(),
       adoProject: adoProject.trim(),
       adoRepo: adoRepo.trim()
@@ -526,25 +531,24 @@ export function SettingsView({ settings, onChange, theme, onThemeChange }: Props
                   placeholder="my-repo"
                 />
               </label>
-              <label className="repository-checkout-field">
-                Local checkout <span className="muted">(optional, required for OpenCode)</span>
-                <span className="path-picker">
-                  <input
-                    value={localCheckoutPath}
-                    onChange={(event) => setLocalCheckoutPath(event.target.value)}
-                    placeholder="Choose a local Git checkout"
-                    spellCheck={false}
-                  />
-                  <button
-                    className="btn"
-                    type="button"
-                    onClick={chooseLocalCheckout}
-                    disabled={busy}
-                  >
-                    Choose…
-                  </button>
-                </span>
-              </label>
+            </>
+          )}
+          <label className="repository-checkout-field">
+            Local checkout <span className="muted">(optional, required for OpenCode)</span>
+            <span className="path-picker">
+              <input
+                value={localCheckoutPath}
+                onChange={(event) => setLocalCheckoutPath(event.target.value)}
+                placeholder="Choose a local Git checkout"
+                spellCheck={false}
+              />
+              <button className="btn" type="button" onClick={chooseLocalCheckout} disabled={busy}>
+                Choose…
+              </button>
+            </span>
+          </label>
+          {!github && (
+            <>
               <label>
                 Your identity
                 <input

@@ -401,8 +401,8 @@ export function FindingCard({
       setResolveCommentOpen(false)
       setOpenCodeNote(
         res.data.resolved
-          ? 'Comment posted and Azure DevOps thread resolved'
-          : 'Comment posted; Azure DevOps thread is still open'
+          ? `Comment posted and ${providerName} thread resolved`
+          : `Comment posted; ${providerName} thread is still open`
       )
       if (res.data.warning) setError(res.data.warning)
       await onChanged()
@@ -582,15 +582,17 @@ export function FindingCard({
                 >
                   {busy === 'resolve' ? 'Checking…' : 'Check PR resolution'}
                 </button>
-                {posted && !threadIsTerminal(finding.comment?.threadStatus ?? null) && (
-                  <button
-                    className="btn small-btn"
-                    onClick={() => void openResolveComment()}
-                    disabled={busy !== null}
-                  >
-                    {busy === 'comment-draft' ? 'Loading comment…' : 'Comment and resolve'}
-                  </button>
-                )}
+                {posted &&
+                  finding.comment?.adoThreadId != null &&
+                  !threadIsTerminal(finding.comment.threadStatus) && (
+                    <button
+                      className="btn small-btn"
+                      onClick={() => void openResolveComment()}
+                      disabled={busy !== null}
+                    >
+                      {busy === 'comment-draft' ? 'Loading comment…' : 'Comment and resolve'}
+                    </button>
+                  )}
                 {openCodeNote && <span className="muted small">{openCodeNote}</span>}
               </div>
 
@@ -701,7 +703,7 @@ export function FindingCard({
                         Comment and resolve {finding.publicId}
                       </strong>
                       <p className="muted small">
-                        This reply will be posted to the existing Azure DevOps thread before it is
+                        This reply will be posted to the existing {providerName} thread before it is
                         marked Resolved.
                       </p>
                     </div>
@@ -987,7 +989,7 @@ export function FindingCard({
                 💬 Chat about this finding
               </button>
             )}
-            {!github && !openCodeHandoff && (
+            {!openCodeHandoff && (
               <button className="btn" onClick={openCode} disabled={busy !== null}>
                 {busy === 'opencode-open' ? 'Opening…' : 'Open in OpenCode'}
               </button>
