@@ -687,11 +687,6 @@ a {
   color: var(--medium);
   border-color: var(--medium);
 }
-.row-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
 /* compact status dropdown attached to the review badge */
 .review-cell {
   display: flex;
@@ -904,8 +899,12 @@ a {
 .queue-table .col-review {
   width: 190px;
 }
-.queue-table .col-actions {
-  width: 88px;
+.queue-table tbody tr {
+  cursor: pointer;
+}
+.queue-table tbody tr:hover,
+.queue-table tbody tr:focus-within {
+  background: var(--panel-2);
 }
 /* When the window is too narrow, prioritise the title: collapse the branch
    first, then the Azure DevOps comment-count column, so the title keeps room. */
@@ -984,8 +983,8 @@ a {
   justify-content: space-between;
   gap: 8px;
 }
+.queue-title,
 .follow-up-heading {
-  flex: 1;
   background: none;
   border: 0;
   padding: 0;
@@ -993,9 +992,14 @@ a {
   font: inherit;
   text-align: left;
 }
+.follow-up-heading {
+  flex: 1;
+}
+.queue-title,
 .follow-up-heading:enabled {
   cursor: pointer;
 }
+.queue-title:hover,
 .follow-up-heading:enabled:hover {
   text-decoration: underline;
 }

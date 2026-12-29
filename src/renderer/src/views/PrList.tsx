@@ -559,7 +559,6 @@ function PrSection({
           <col className="col-branch" />
           <col className="col-ado" />
           <col className="col-review" />
-          <col className="col-actions" />
         </colgroup>
         <thead>
           <tr>
@@ -569,15 +568,20 @@ function PrSection({
             <th className="cell-branch">Branch</th>
             <th className="cell-ado">{github ? 'GitHub' : 'Azure DevOps'}</th>
             <th>Review</th>
-            <th></th>
           </tr>
         </thead>
         <tbody>
           {prs.map((pr) => (
-            <tr key={pr.id}>
+            <tr key={pr.id} onClick={() => onOpen(pr.id)}>
               <td className="mono">{pr.adoPrId}</td>
               <td>
-                {pr.title}
+                <button
+                  type="button"
+                  className="queue-title"
+                  aria-label={`Open PR #${pr.adoPrId}: ${pr.title}`}
+                >
+                  {pr.title}
+                </button>
                 {pr.isDraft && <span className="ado-tag draft">Draft</span>}
                 {!!pr.githubReviewers?.requested.length && (
                   <div className="muted small">
@@ -613,6 +617,7 @@ function PrSection({
                   <select
                     className="mini-status-select"
                     title="Set BotSpector review status"
+                    onClick={(event) => event.stopPropagation()}
                     value={
                       ['not_reviewed', 'in_progress', 'reviewed', 'declined'].includes(
                         pr.reviewStatus
@@ -640,11 +645,6 @@ function PrSection({
                     </span>
                   )}
                 </div>
-              </td>
-              <td className="row-actions">
-                <button className="btn primary" onClick={() => onOpen(pr.id)}>
-                  Open
-                </button>
               </td>
             </tr>
           ))}
