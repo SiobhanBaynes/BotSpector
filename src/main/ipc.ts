@@ -1430,6 +1430,10 @@ export function registerIpcHandlers(): void {
     }
     return {
       provider: followUpProvider(github ? 'GitHub' : 'Azure DevOps', base, head, changes),
+      source: {
+        paths: [...new Set([...changes.delta.paths, ...changes.current.paths])],
+        readFile: changes.readFile
+      },
       async evidenceFor(finding: Finding) {
         const recent = await evidence(changes.delta, finding, 'delta:')
         const current = await evidence(changes.current, finding, 'current:')
@@ -1443,7 +1447,12 @@ export function registerIpcHandlers(): void {
     }
   }
 
-  async function prepareFollowUp(pr: PullRequest, head: string, model: string): Promise<FollowUp> {
+  async function prepareFollowUp(
+    pr: PullRequest,
+    head: string,
+    model: string,
+    skillId: string
+  ): Promise<FollowUp> {
     // Sign-off can advance the mutable PR review marker without an actual review.
     const base = repo.listReviewSummaries(pr.id)[0]?.reviewedCommit
     if (!base || !head) throw new Error('Run a full review first to establish a comparison commit.')
@@ -1454,7 +1463,8 @@ export function registerIpcHandlers(): void {
         !threadIsTerminal(f.comment.threadStatus)
     )
     send(IPC.prReviewProgress, { prId: pr.id, message: 'Comparing with the last review…' })
-    const { provider, evidenceFor } = await followUpContext(pr, base, head)
+    const { provider, evidenceFor, source } = await followUpContext(pr, base, head)
+    const skill = getSkill(skillId) ?? getSkill(GENERAL_SKILL_ID)
     const summary: FollowUpSummary = { base, checks: [] }
     for (const finding of findings) {
       const comment = finding.comment!
@@ -1467,6 +1477,7 @@ export function registerIpcHandlers(): void {
           finding,
           commentText: comment.draftText,
           replies: comment.replies,
+          source: { ...source, toolAllowlist: skill?.toolAllowlist },
           diffEvidence: await evidenceFor(finding)
         },
         model
@@ -1526,6 +1537,7 @@ export function registerIpcHandlers(): void {
             original: finding.comment.draftText,
             replies: thread.replies,
             assessment: { verdict: check.verdict, explanation: check.explanation },
+            source: { ...context.source, toolAllowlist: skill?.toolAllowlist },
             changes: await context.evidenceFor(finding)
           },
           resolveModel(run.settings?.models[0] || run.model)
@@ -1684,7 +1696,7 @@ export function registerIpcHandlers(): void {
 
         const headCommit = await captureHeadCommit(prId)
         const followUp =
-          scope === 'follow-up' ? await prepareFollowUp(pr, headCommit, model) : undefined
+          scope === 'follow-up' ? await prepareFollowUp(pr, headCommit, model, skillId) : undefined
         await runReviewerPass(
           prId,
           model,
@@ -1757,7 +1769,9 @@ export function registerIpcHandlers(): void {
 
         const headCommit = await captureHeadCommit(prId)
         const followUp =
-          scope === 'follow-up' ? await prepareFollowUp(pr, headCommit, models[0]) : undefined
+          scope === 'follow-up'
+            ? await prepareFollowUp(pr, headCommit, models[0], skillId)
+            : undefined
         let completed = 0
         for (let i = 0; i < models.length; i++) {
           const model = models[i]

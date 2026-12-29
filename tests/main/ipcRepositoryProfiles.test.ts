@@ -299,11 +299,26 @@ describe('follow-up reviews', () => {
     ])
     vi.mocked(ado.fetchPullRequestDiffRange).mockResolvedValue({ base: 'base', head: 'head' })
     vi.mocked(ado.fetchChangedFiles).mockResolvedValue([{ path: '/a.ts', changeType: 'edit' }])
-    vi.mocked(ado.fetchFileContentRest).mockImplementation(async (_, version) =>
-      version.commit === 'head' ? 'save(callback)' : 'save()'
+    vi.mocked(ado.fetchFileContentRest).mockImplementation(async (path, version) =>
+      path === 'db.ts'
+        ? 'function save(callback) { return db.transaction(callback)() }'
+        : version.commit === 'head'
+          ? 'save(callback)'
+          : 'save()'
     )
-    const content = 'Does the save roll back if the callback throws?'
-    vi.mocked(complete).mockResolvedValue({ content, toolCalls: [] })
+    const content = 'Thanks, running the callback inside the transaction covers the rollback.'
+    vi.mocked(complete)
+      .mockResolvedValueOnce({
+        content: 'Does the save roll back if the callback throws?',
+        toolCalls: []
+      })
+      .mockResolvedValueOnce({
+        content: null,
+        toolCalls: [
+          { id: 'read', name: 'read_file', arguments: '{"path":"db.ts","search":"function save"}' }
+        ]
+      })
+      .mockResolvedValueOnce({ content, toolCalls: [] })
     registerIpcHandlers()
     const handler = vi
       .mocked(ipcMain.handle)
@@ -312,6 +327,11 @@ describe('follow-up reviews', () => {
     expect(await draft(99)).toMatchObject({ ok: false })
     expect(complete).not.toHaveBeenCalled()
     expect(await draft(run.id)).toEqual({ ok: true, data: content })
+    expect(ado.fetchFileContentRest).toHaveBeenCalledWith('db.ts', { commit: 'head' })
+    expect(vi.mocked(complete).mock.calls[2][0].messages.at(-1)).toMatchObject({
+      role: 'tool',
+      content: expect.stringContaining('db.transaction(callback)')
+    })
     const [{ model, messages }] = vi.mocked(complete).mock.calls[0]
     expect(model).toBe('reviewer')
     expect(messages[0].content).toContain('Ask a question in plain English')

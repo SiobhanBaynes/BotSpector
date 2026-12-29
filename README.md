@@ -13,7 +13,9 @@ when the PR has new commits. Use the arrow beside it to choose **Full review**
 instead. Follow-up keeps existing findings and drafts, checks unresolved
 comments you posted from BotSpector (even without replies), and looks for new
 issues in changes since the last review. A panel uses its first model to check
-comments once, then each model reviews the changes.
+comments once, then each model reviews the changes. When the diff alone
+doesn't answer a question, the agent can look up related implementations
+and tests at the reviewed commit before giving a verdict or drafting a reply.
 
 The results and explanations are saved in review history. Nothing is resolved
 automatically. Choose **Reply** on a current follow-up to draft a response

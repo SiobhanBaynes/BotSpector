@@ -21,7 +21,7 @@ import {
   fetchChangedFiles,
   fetchFileContentRest
 } from '../../../src/main/mcp/adoService'
-import { reviewPullRequest } from '../../../src/main/agent/reviewer'
+import { assessFindingResolution, reviewPullRequest } from '../../../src/main/agent/reviewer'
 import { followUpProvider } from '../../../src/main/providers/reviewProvider'
 import {
   azureDevOps,
@@ -49,6 +49,72 @@ describe('reviewer tool safety', () => {
       vi.resetAllMocks()
       vi.mocked(listTools).mockResolvedValue([])
       vi.mocked(getPullRequestContext).mockResolvedValue({ summary: 'Test pull request' })
+    })
+
+    it('follows a callback into a large file omitted from the patches before accepting an unclear verdict', async () => {
+      const finding: Finding = {
+        id: 1,
+        reviewId: 1,
+        publicId: 'F-001',
+        title: 'Profile saved without token',
+        description: 'Check rollback',
+        filePath: 'ipc.ts',
+        line: 12,
+        bucket: 'High',
+        status: 'posted',
+        comment: null,
+        model: 'one',
+        contributors: [],
+        explanation: null
+      }
+      const readFile = vi
+        .fn()
+        .mockResolvedValue(
+          'unrelated line\n'.repeat(2000) +
+            'function saveRepositoryProfile(saveToken) {\nreturn db.transaction(() => {\n' +
+            'update profile\n'.repeat(100) +
+            'saveToken(saved.id)\n})()\n}'
+        )
+      const input = {
+        finding,
+        commentText: 'Does token failure roll back?',
+        replies: [],
+        diffEvidence: 'repo.saveRepositoryProfile(saveToken)',
+        source: { paths: ['ipc.ts', 'db/repo.ts'], readFile }
+      }
+      const unclear = {
+        content: '{"verdict":"unclear","explanation":"Missing implementation"}',
+        toolCalls: []
+      }
+      vi.mocked(complete)
+        .mockResolvedValueOnce(unclear)
+        .mockResolvedValueOnce({
+          content: null,
+          toolCalls: [
+            { id: 'bad', name: 'post_comment', arguments: '{}' },
+            {
+              id: 'read',
+              name: 'read_file',
+              arguments: '{"path":"db/repo.ts","search":"function saveRepositoryProfile"}'
+            }
+          ]
+        })
+        .mockResolvedValueOnce({
+          content: '{"verdict":"resolved","explanation":"Inside transaction"}',
+          toolCalls: []
+        })
+      expect(await assessFindingResolution(input, 'one')).toMatchObject({ verdict: 'resolved' })
+      expect(readFile).toHaveBeenCalledExactlyOnceWith('db/repo.ts')
+      const messages = vi.mocked(complete).mock.calls[2][0].messages
+      expect(messages.at(-2)?.content).toContain('Unavailable tool')
+      expect(messages.at(-1)?.content).toContain('db.transaction')
+      expect(messages.at(-1)?.content).toContain('saveToken(saved.id)')
+
+      vi.mocked(complete).mockResolvedValueOnce(unclear)
+      const restricted = { ...input, source: { ...input.source, toolAllowlist: ['read_patch'] } }
+      expect(await assessFindingResolution(restricted, 'one')).toMatchObject({ verdict: 'unclear' })
+      expect(vi.mocked(complete).mock.calls.at(-1)?.[0].tools).toBeUndefined()
+      expect(readFile).toHaveBeenCalledTimes(1)
     })
 
     it('uses only the selected provider and rejects calls outside its advertised tools', async () => {
