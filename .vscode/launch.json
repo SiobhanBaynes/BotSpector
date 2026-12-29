@@ -5,7 +5,7 @@
       "name": "BotSpector (Electron)",
       "type": "node",
       "request": "launch",
-      "preLaunchTask": "BotSpector: build for debugging",
+      "preLaunchTask": "BotSpector: build with source maps",
       "cwd": "${workspaceFolder}",
       "runtimeExecutable": "${workspaceFolder}/node_modules/electron/dist/electron",
       "osx": {

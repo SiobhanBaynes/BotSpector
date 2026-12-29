@@ -2,9 +2,18 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "BotSpector: build for debugging",
+      "label": "BotSpector: build with source maps",
       "type": "process",
       "command": "npm",
+      "osx": {
+        "command": "${workspaceFolder}/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+        "args": ["node_modules/.bin/electron-vite", "build", "--sourcemap"],
+        "options": {
+          "env": {
+            "ELECTRON_RUN_AS_NODE": "1"
+          }
+        }
+      },
       "windows": {
         "command": "npm.cmd"
       },
