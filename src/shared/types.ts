@@ -234,6 +234,7 @@ export interface ReviewSkillSnapshot {
 
 export interface ReviewRunSettings {
   followUp?: FollowUpSummary
+  authorReplyDates?: Record<string, (string | null)[]>
   depth: ReviewDepth
   models: string[]
   skills: ReviewSkillSnapshot[]
@@ -249,6 +250,68 @@ export interface ReviewSummary {
   settings: ReviewRunSettings | null
   createdFindings: string[]
   contributedFindings: string[]
+}
+
+export function outstandingFindings(findings: Finding[]) {
+  return findings.filter(
+    (finding): finding is Finding & { comment: Comment & { threadId: number } } =>
+      finding.status === 'open' &&
+      finding.comment?.status === 'posted' &&
+      finding.comment.threadId != null &&
+      !threadIsTerminal(finding.comment.threadStatus)
+  )
+}
+
+// Capture what the model actually saw, not when it finished. Replies can arrive
+// during a review, and providers can give several replies the same timestamp.
+export function authorReplyDates(
+  author: string,
+  threads: Pick<PostedComment, 'threadId' | 'replies'>[]
+): Record<string, (string | null)[]> {
+  const dates: Record<string, (string | null)[]> = {}
+  const name = author.trim().toLowerCase()
+  if (!name || name === 'unknown') return dates
+  for (const { threadId, replies } of threads) {
+    for (const reply of replies) {
+      if (reply.author.trim().toLowerCase() === name) {
+        ;(dates[threadId] ??= []).push(reply.date)
+      }
+    }
+  }
+  return dates
+}
+
+export function defaultReviewScope(
+  pr: Pick<PullRequest, 'headCommit' | 'author'> | null,
+  lastRun: ReviewSummary | undefined,
+  findings: Finding[],
+  myIdentity: string
+): ReviewScope {
+  if (!lastRun?.reviewedCommit || !pr?.headCommit) return 'full'
+  if (lastRun.reviewedCommit !== pr.headCommit) return 'follow-up'
+  if (pr.author.trim().toLowerCase() === myIdentity.trim().toLowerCase()) return 'full'
+  const current = authorReplyDates(
+    pr.author,
+    outstandingFindings(findings).map((f) => f.comment)
+  )
+  const reviewed = lastRun.settings?.authorReplyDates
+  for (const [id, dates] of Object.entries(current)) {
+    if (!reviewed) {
+      // Older runs only recorded SQLite's UTC completion time.
+      const completed = Date.parse(
+        lastRun.createdAt.replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)$/, '$1T$2Z')
+      )
+      if (dates.some((date) => !date || Date.parse(date) > completed)) return 'follow-up'
+      continue
+    }
+    const seen = [...(reviewed[id] ?? [])]
+    for (const date of dates) {
+      const index = seen.indexOf(date)
+      if (index < 0) return 'follow-up'
+      seen.splice(index, 1)
+    }
+  }
+  return 'full'
 }
 
 // A comment we posted, tracked at the PR level so its thread
@@ -287,18 +350,13 @@ export interface FollowUpSummary {
 
 export function verifiedFixes(run: ReviewSummary, findings: Finding[]): Finding[] {
   const checks = run.settings?.followUp?.checks ?? []
-  return findings.filter(
-    ({ publicId, comment, status }) =>
-      status === 'open' &&
-      comment?.status === 'posted' &&
-      comment.threadId != null &&
-      !threadIsTerminal(comment.threadStatus) &&
-      checks.some(
-        (check) =>
-          check.publicId === publicId &&
-          check.verdict === 'resolved' &&
-          (check.threadId == null || check.threadId === comment.threadId)
-      )
+  return outstandingFindings(findings).filter(({ publicId, comment }) =>
+    checks.some(
+      (check) =>
+        check.publicId === publicId &&
+        check.verdict === 'resolved' &&
+        (check.threadId == null || check.threadId === comment.threadId)
+    )
   )
 }
 

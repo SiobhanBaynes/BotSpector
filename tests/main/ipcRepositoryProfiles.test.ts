@@ -216,6 +216,7 @@ describe('follow-up reviews', () => {
       id: 1,
       adoPrId: 6,
       status: 'active',
+      author: 'Author',
       headCommit: 'head',
       reviewedCommit: 'head'
     })
@@ -460,6 +461,8 @@ describe('follow-up reviews', () => {
 
     const [run] = repo.listReviewSummaries(1)
     vi.mocked(repo.listReviewSummaries).mockReturnValue([{ ...run, reviewedCommit: 'head' }])
+    const reply = { author: 'Author', text: 'Does this cover it?', date: '2026-12-29T11:00:00Z' }
+    findings[0].comment!.replies = [reply]
     const single = vi
       .mocked(ipcMain.handle)
       .mock.calls.find(([channel]) => channel === IPC.prReview)?.[1]
@@ -467,6 +470,13 @@ describe('follow-up reviews', () => {
       await single?.({} as IpcMainInvokeEvent, 1, 'one', 'general', 'quick', 'follow-up')
     ).toEqual({ ok: true, data: { findings } })
     expect(assessFindingResolution).toHaveBeenCalledTimes(2)
+    expect(assessFindingResolution).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replies: [reply] }),
+      'one'
+    )
+    expect(vi.mocked(repo.createReview).mock.calls[2][5]?.settings.authorReplyDates).toEqual({
+      1: [reply.date]
+    })
     expect(reviewPullRequest).toHaveBeenCalledTimes(2)
     expect(request.mock.calls.filter(([url]) => String(url).includes('/compare/'))).toHaveLength(1)
   })

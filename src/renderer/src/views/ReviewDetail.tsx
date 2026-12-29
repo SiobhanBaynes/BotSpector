@@ -22,6 +22,7 @@ import type {
 } from '../../../shared/types'
 import {
   FINDING_BUCKETS,
+  defaultReviewScope,
   needsFindingLine,
   threadIsTerminal,
   unstagedDrafts,
@@ -64,9 +65,9 @@ export function ReviewDetail({
   const [reviewHistory, setReviewHistory] = useState<ReviewSummary[]>([])
   const lastRun = reviewHistory[0]
   const previousCommit = lastRun?.reviewedCommit
-  const defaultScope: ReviewScope =
-    previousCommit && pr?.headCommit && previousCommit !== pr.headCommit ? 'follow-up' : 'full'
-  const [dialogScope, setDialogScope] = useState<ReviewScope>('full')
+  const defaultScope = defaultReviewScope(pr, lastRun, review?.findings ?? [], myIdentity)
+  const [scopeOverride, setDialogScope] = useState<ReviewScope | null>(null)
+  const dialogScope = scopeOverride ?? defaultScope
   const [postedComments, setPostedComments] = useState<PostedComment[]>([])
   const [adoDetails, setAdoDetails] = useState<PrAdoDetails | null>(null)
   const [models, setModels] = useState<CopilotModel[]>([])
@@ -370,7 +371,7 @@ export function ReviewDetail({
   // Open the review dialog. Drops any remembered models that are no longer
   // available and, if nothing is left, seeds with the default model.
   function openReviewDialog(): void {
-    setDialogScope(defaultScope)
+    setDialogScope(null)
     setDialogModels((prev) => {
       const available = new Set(models.map((m) => m.id))
       const kept = new Set(Array.from(prev).filter((id) => available.has(id)))
@@ -392,7 +393,7 @@ export function ReviewDetail({
   // Restore the dialog to the app defaults: the general skill and the default
   // model, clearing any remembered choice.
   function resetReviewDialog(): void {
-    setDialogScope(defaultScope)
+    setDialogScope(null)
     setSelectedSkillId('general')
     setReviewDepth('quick')
     setDialogModels(new Set(defaultModel ? [defaultModel] : []))
@@ -424,6 +425,7 @@ export function ReviewDetail({
       }
     } else setError(prRes.error)
     if (adoRes?.ok) setAdoDetails(adoRes.data)
+    if (hasPostedComments) await refreshComments()
   }
 
   async function changeGitHubState(action: GitHubPrAction, label: string): Promise<void> {
@@ -1020,8 +1022,10 @@ export function ReviewDetail({
           {followUp && (
             <div className="ado-panel">
               <strong>
-                Follow-up review · {followUp.base.slice(0, 8)} →{' '}
-                {lastRun.reviewedCommit?.slice(0, 8)}
+                Follow-up review ·{' '}
+                {followUp.base === lastRun.reviewedCommit
+                  ? `Comments only at ${followUp.base.slice(0, 8)}`
+                  : `${followUp.base.slice(0, 8)} → ${lastRun.reviewedCommit?.slice(0, 8)}`}
                 {lastRun.reviewedCommit !== pr?.headCommit ? ' (previous commit)' : ''}
               </strong>
               <FollowUpChecks

@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReviewRunSettings } from '../../../src/shared/types'
+import { authorReplyDates, defaultReviewScope } from '../../../src/shared/types'
 import { runMigrations } from '../../../src/main/db/migrations'
 
 const state = vi.hoisted(() => ({ database: null as Database.Database | null }))
@@ -323,6 +324,57 @@ describe('review history persistence', () => {
       { settings: { followUp }, createdFindings: ['F-003'] },
       { reviewedCommit: 'first' }
     ])
+  })
+
+  it('defaults to a follow-up once per new author reply, even on the same commit', () => {
+    const pr = { author: 'PR Author', headCommit: 'head' }
+    createReview(prId, 'model', [finding('F-001')], '', 'head', {
+      settings: settings({ authorReplyDates: {} }),
+      contributedFindings: []
+    })
+    const { id } = getReviewForPr(prId)!.findings[0]
+    upsertComment(id, 'Question')
+    markCommentPosted(id, 42)
+    const scope = (me = 'Reviewer') =>
+      defaultReviewScope(pr, listReviewSummaries(prId)[0], getReviewForPr(prId)!.findings, me)
+    const reply = { author: 'pr author', date: '2026-12-29T12:00:00Z', text: 'Fixed' }
+    updateCommentThreadState(id, 'active', 1, [{ ...reply, author: 'Reviewer' }])
+    expect(scope()).toBe('full')
+    updateCommentThreadState(id, 'active', 1, [reply])
+    expect(scope()).toBe('follow-up')
+    expect(scope('PR Author')).toBe('full')
+    const seen = authorReplyDates(pr.author, [{ threadId: 42, replies: [reply] }])
+    createReview(prId, 'model', [], '', 'head', {
+      settings: settings({ authorReplyDates: seen, followUp: { base: 'head', checks: [] } }),
+      contributedFindings: []
+    })
+    expect(scope()).toBe('full')
+    updateCommentThreadState(id, 'active', 2, [reply, { ...reply, text: 'Also added a test' }])
+    expect(scope()).toBe('follow-up')
+    updateCommentThreadState(id, 'fixed', 2, [reply, reply])
+    expect(scope()).toBe('full')
+    pr.headCommit = 'new'
+    expect(scope()).toBe('follow-up')
+  })
+
+  it('compares replies against UTC review time for runs saved before reply tracking', () => {
+    const pr = { author: 'Author', headCommit: 'head' }
+    createReview(prId, 'model', [finding('F-001')], '', 'head', {
+      settings: settings(),
+      contributedFindings: []
+    })
+    const { id } = getReviewForPr(prId)!.findings[0]
+    upsertComment(id, 'Question')
+    markCommentPosted(id, 42)
+    updateCommentThreadState(id, 'active', 1, [
+      { author: 'Author', date: '2026-12-29T13:00:00+01:00', text: 'Answer' }
+    ])
+    const findings = getReviewForPr(prId)!.findings
+    const [run] = listReviewSummaries(prId)
+    const scope = (createdAt: string) =>
+      defaultReviewScope(pr, { ...run, createdAt }, findings, 'Reviewer')
+    expect(scope('2026-12-29 11:59:59')).toBe('follow-up')
+    expect(scope('2026-12-29 12:00:01')).toBe('full')
   })
 
   it('keeps reruns of the same model as separate history entries', () => {

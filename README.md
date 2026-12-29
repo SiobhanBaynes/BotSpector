@@ -17,7 +17,10 @@ updates the finding. **Fix verified** is a recommendation, not a resolution.
 ## Follow-up reviews
 
 On GitHub and Azure DevOps, the review button defaults to **Follow-up review**
-when the PR has new commits. Use the arrow beside it to choose **Full review**
+when the PR has new commits or the author replies to an open finding since
+your last review. With no new commits, it checks the conversations against the
+current code without running another full review. Your own replies don't
+trigger a follow-up. Use the arrow beside the button to choose **Full review**
 instead. Follow-up keeps existing findings and drafts, checks unresolved
 comments you posted from BotSpector (even without replies), and looks for new
 issues in changes since the last review. A panel uses its first model to check

@@ -3,7 +3,13 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { diffLines } from 'diff'
 import { join } from 'path'
 import { IPC } from '../shared/ipc'
-import { needsFindingLine, threadIsTerminal, verifiedFixes } from '../shared/types'
+import {
+  authorReplyDates,
+  needsFindingLine,
+  outstandingFindings,
+  threadIsTerminal,
+  verifiedFixes
+} from '../shared/types'
 import type {
   PrCommentThread,
   PrThreadId,
@@ -1402,6 +1408,7 @@ export function registerIpcHandlers(): void {
   interface FollowUp {
     summary: FollowUpSummary
     provider: ReviewProvider
+    authorReplyDates: ReturnType<typeof authorReplyDates>
   }
 
   async function followUpContext(pr: PullRequest, base: string, head: string) {
@@ -1456,19 +1463,13 @@ export function registerIpcHandlers(): void {
     // Sign-off can advance the mutable PR review marker without an actual review.
     const base = repo.listReviewSummaries(pr.id)[0]?.reviewedCommit
     if (!base || !head) throw new Error('Run a full review first to establish a comparison commit.')
-    const findings = (repo.getReviewForPr(pr.id)?.findings ?? []).filter(
-      (f) =>
-        f.status === 'open' &&
-        f.comment?.status === 'posted' &&
-        f.comment.threadId != null &&
-        !threadIsTerminal(f.comment.threadStatus)
-    )
+    const findings = outstandingFindings(repo.getReviewForPr(pr.id)?.findings ?? [])
     send(IPC.prReviewProgress, { prId: pr.id, message: 'Comparing with the last review…' })
     const { provider, evidenceFor, source } = await followUpContext(pr, base, head)
     const skill = getSkill(skillId) ?? getSkill(GENERAL_SKILL_ID)
     const summary: FollowUpSummary = { base, checks: [] }
     for (const finding of findings) {
-      const comment = finding.comment!
+      const comment = finding.comment
       send(IPC.prReviewProgress, {
         prId: pr.id,
         message: `Checking ${finding.publicId} against the latest code…`
@@ -1488,11 +1489,18 @@ export function registerIpcHandlers(): void {
       summary.checks.push({
         publicId: finding.publicId,
         title: finding.title,
-        threadId: comment.threadId!,
+        threadId: comment.threadId,
         ...assessment
       })
     }
-    return { summary, provider }
+    return {
+      summary,
+      provider,
+      authorReplyDates: authorReplyDates(
+        pr.author,
+        findings.map((f) => f.comment)
+      )
+    }
   }
 
   handlePullRequest(
@@ -1573,8 +1581,10 @@ export function registerIpcHandlers(): void {
     if (!skill) throw new Error('No review skill available')
     const override = repo.getSetting(skillOverrideSettingKey(skill.id))
     const instructions = override || skill.instructions
+    const priorComments = followUp ? [] : repo.listPostedComments(prId)
     const settings: ReviewRunSettings = {
       ...(followUp ? { followUp: followUp.summary } : {}),
+      authorReplyDates: followUp?.authorReplyDates ?? authorReplyDates(pr.author, priorComments),
       depth,
       models: [...reviewModels],
       skills: [
@@ -1602,7 +1612,7 @@ export function registerIpcHandlers(): void {
             model,
             instructions,
             onProgress,
-            followUp ? [] : repo.listPostedComments(prId),
+            priorComments,
             // Existing findings the new agent should not duplicate: everything raised
             // by other models, plus this model's own findings that we preserve (those
             // with a posted comment).

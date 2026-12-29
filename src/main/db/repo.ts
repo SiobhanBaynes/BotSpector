@@ -1118,6 +1118,13 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
 
       return {
         ...(parsed.followUp ? { followUp: followUpSchema.parse(parsed.followUp) } : {}),
+        ...(parsed.authorReplyDates
+          ? {
+              authorReplyDates: z
+                .record(z.string(), z.array(z.string().nullable()))
+                .parse(parsed.authorReplyDates)
+            }
+          : {}),
         depth: parsed.depth,
         models: [...parsed.models],
         skills
