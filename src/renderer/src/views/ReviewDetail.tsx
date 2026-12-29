@@ -1025,6 +1025,11 @@ export function ReviewDetail({
                 resolving={resolving}
                 onResolve={resolveVerified}
                 onReply={pr?.status === 'active' && !isReviewing ? replyToFinding : undefined}
+                onDraft={
+                  lastRun.reviewedCommit === pr?.headCommit
+                    ? (threadId) => window.api.draftFollowUpReply(prId, lastRun.id, threadId)
+                    : undefined
+                }
                 onReplied={refreshComments}
               />
               <strong>New findings ({newIds.size})</strong>
@@ -1160,6 +1165,7 @@ function FollowUpChecks({
   fixes = [],
   resolving,
   onReply,
+  onDraft,
   onReplied,
   onResolve
 }: {
@@ -1169,15 +1175,41 @@ function FollowUpChecks({
   fixes?: Finding[]
   resolving?: boolean
   onReply?: (threadId: number, text: string) => Promise<void>
+  onDraft?: (threadId: number) => ReturnType<typeof window.api.draftFollowUpReply>
   onReplied?: () => Promise<void>
   onResolve?: (selected: Finding[]) => Promise<void>
 }): JSX.Element {
-  const [reply, setReply] = useState<{ publicId: string; threadId: number; text: string } | null>(
-    null
-  )
+  const [reply, setReply] = useState<{
+    publicId: string
+    threadId: number
+    text: string
+    drafting?: boolean
+    draftError?: string
+  } | null>(null)
   const [posting, setPosting] = useState(false)
   const [replyError, setReplyError] = useState('')
   const [posted, setPosted] = useState<number | null>(null)
+
+  async function startReply(publicId: string, threadId: number): Promise<void> {
+    setReplyError('')
+    setPosted(null)
+    const draft = { publicId, threadId, text: '', drafting: !!onDraft }
+    setReply(draft)
+    if (!onDraft) return
+    try {
+      const result = await onDraft(threadId)
+      if (!result.ok) throw new Error(result.error)
+      // A late response must not replace manual edits or a different conversation.
+      setReply((current) =>
+        current === draft ? { publicId, threadId, text: result.data } : current
+      )
+    } catch (error) {
+      const draftError = error instanceof Error ? error.message : String(error)
+      setReply((current) =>
+        current === draft ? { publicId, threadId, text: '', draftError } : current
+      )
+    }
+  }
 
   async function postReply(): Promise<void> {
     if (!onReply || !reply || !reply.text.trim() || posting || resolving) return
@@ -1246,11 +1278,7 @@ function FollowUpChecks({
                   className="btn subtle small-btn"
                   disabled={resolving || !!reply}
                   title={`Reply to ${check.publicId} on the PR`}
-                  onClick={() => {
-                    setReplyError('')
-                    setPosted(null)
-                    setReply({ publicId: check.publicId, threadId, text: '' })
-                  }}
+                  onClick={() => void startReply(check.publicId, threadId)}
                 >
                   Reply
                 </button>
@@ -1280,28 +1308,36 @@ function FollowUpChecks({
                   className="comment-editor"
                   rows={3}
                   aria-label={`Reply to ${check.publicId}`}
-                  placeholder="Write a reply…"
+                  placeholder={
+                    reply.drafting ? 'Drafting a reply… Type to write your own.' : 'Write a reply…'
+                  }
                   value={reply.text}
                   disabled={posting}
-                  onChange={(event) => setReply({ ...reply, text: event.target.value })}
+                  onChange={(event) =>
+                    setReply({
+                      publicId: reply.publicId,
+                      threadId: reply.threadId,
+                      text: event.target.value
+                    })
+                  }
                 />
                 {threadId !== reply.threadId && (
                   <div role="alert" className="banner err">
                     This conversation is no longer available for replies.
                   </div>
                 )}
-                {replyError && (
+                {(replyError || reply.draftError) && (
                   <div role="alert" className="banner err">
-                    {replyError}
+                    {replyError || reply.draftError}
                   </div>
                 )}
                 <div className="ado-thread-actions">
-                  {!reply.text && (
+                  {!reply.text && !reply.drafting && onDraft && threadId != null && (
                     <button
                       className="btn subtle small-btn"
-                      onClick={() => setReply({ ...reply, text: check.explanation })}
+                      onClick={() => void startReply(check.publicId, threadId)}
                     >
-                      Use explanation
+                      Draft reply
                     </button>
                   )}
                   <span className="spacer" />

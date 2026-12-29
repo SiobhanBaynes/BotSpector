@@ -245,6 +245,8 @@ const api = {
     ipcRenderer.invoke(IPC.findingLocateLine, findingId, line, head),
   draftComment: (findingId: number, model?: string): Promise<IpcResult<string>> =>
     ipcRenderer.invoke(IPC.findingDraftComment, findingId, model),
+  draftFollowUpReply: (prId: number, runId: number, threadId: number): Promise<IpcResult<string>> =>
+    ipcRenderer.invoke(IPC.prDraftFollowUpReply, prId, runId, threadId),
   refineComment: (
     findingId: number,
     instruction: string,

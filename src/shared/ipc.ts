@@ -78,6 +78,7 @@ export const IPC = {
   findingGetCode: 'finding:getCode',
   findingLocateLine: 'finding:locateLine',
   findingDraftComment: 'finding:draftComment',
+  prDraftFollowUpReply: 'pr:draftFollowUpReply',
   findingRefineComment: 'finding:refineComment',
   findingUpdateComment: 'finding:updateComment',
   findingPostComment: 'finding:postComment',

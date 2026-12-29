@@ -85,6 +85,7 @@ import {
   assessFindingResolution,
   chatAboutPullRequest,
   draftComment,
+  draftFollowUpReply,
   explainFinding,
   explainFileChange,
   explainPrComment,
@@ -1403,22 +1404,11 @@ export function registerIpcHandlers(): void {
     provider: ReviewProvider
   }
 
-  async function prepareFollowUp(pr: PullRequest, head: string, model: string): Promise<FollowUp> {
-    // Sign-off can advance the mutable PR review marker without an actual review.
-    const base = repo.listReviewSummaries(pr.id)[0]?.reviewedCommit
-    if (!base || !head) throw new Error('Run a full review first to establish a comparison commit.')
-    const findings = (repo.getReviewForPr(pr.id)?.findings ?? []).filter(
-      (f) =>
-        f.comment?.status === 'posted' &&
-        f.comment.threadId != null &&
-        !threadIsTerminal(f.comment.threadStatus)
-    )
-    send(IPC.prReviewProgress, { prId: pr.id, message: 'Comparing with the last review…' })
+  async function followUpContext(pr: PullRequest, base: string, head: string) {
     const github = currentGitHub()
     const changes = github
       ? await github.followUp(pr.adoPrId, base, head)
       : await azureFollowUp(pr.adoPrId, base, head, buildFileDiff)
-    const summary: FollowUpSummary = { base, checks: [] }
     const patches = new Map<string, string>()
     async function evidence(diff: ReviewChanges, finding: Finding, label: string) {
       const primary = diff.paths.find(
@@ -1438,25 +1428,46 @@ export function registerIpcHandlers(): void {
         finding.line
       )
     }
+    return {
+      provider: followUpProvider(github ? 'GitHub' : 'Azure DevOps', base, head, changes),
+      async evidenceFor(finding: Finding) {
+        const recent = await evidence(changes.delta, finding, 'delta:')
+        const current = await evidence(changes.current, finding, 'current:')
+        return [
+          recent && `Changes since the previous review:\n${recent}`,
+          current && `Current PR diff:\n${current}`
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      }
+    }
+  }
+
+  async function prepareFollowUp(pr: PullRequest, head: string, model: string): Promise<FollowUp> {
+    // Sign-off can advance the mutable PR review marker without an actual review.
+    const base = repo.listReviewSummaries(pr.id)[0]?.reviewedCommit
+    if (!base || !head) throw new Error('Run a full review first to establish a comparison commit.')
+    const findings = (repo.getReviewForPr(pr.id)?.findings ?? []).filter(
+      (f) =>
+        f.comment?.status === 'posted' &&
+        f.comment.threadId != null &&
+        !threadIsTerminal(f.comment.threadStatus)
+    )
+    send(IPC.prReviewProgress, { prId: pr.id, message: 'Comparing with the last review…' })
+    const { provider, evidenceFor } = await followUpContext(pr, base, head)
+    const summary: FollowUpSummary = { base, checks: [] }
     for (const finding of findings) {
       const comment = finding.comment!
       send(IPC.prReviewProgress, {
         prId: pr.id,
         message: `Checking ${finding.publicId} against the latest code…`
       })
-      const recent = await evidence(changes.delta, finding, 'delta:')
-      const current = await evidence(changes.current, finding, 'current:')
       const assessment = await assessFindingResolution(
         {
           finding,
           commentText: comment.draftText,
           replies: comment.replies,
-          diffEvidence: [
-            recent && `Changes since the previous review:\n${recent}`,
-            current && `Current PR diff:\n${current}`
-          ]
-            .filter(Boolean)
-            .join('\n\n')
+          diffEvidence: await evidenceFor(finding)
         },
         model
       )
@@ -1469,11 +1480,64 @@ export function registerIpcHandlers(): void {
         ...assessment
       })
     }
-    return {
-      summary,
-      provider: followUpProvider(github ? 'GitHub' : 'Azure DevOps', base, head, changes)
-    }
+    return { summary, provider }
   }
+
+  handlePullRequest(
+    IPC.prDraftFollowUpReply,
+    async (_e, prId: number, runId: number, threadId: number): Promise<IpcResult<string>> => {
+      try {
+        const pr = repo.getPullRequest(prId)
+        const run = repo.listReviewSummaries(prId)[0]
+        const summary = run?.settings?.followUp
+        if (
+          !pr ||
+          pr.status !== 'active' ||
+          !summary ||
+          run.id !== runId ||
+          !run.reviewedCommit ||
+          run.reviewedCommit !== pr.headCommit
+        )
+          throw new Error('Run a follow-up review on the latest commit before drafting a reply.')
+        const finding = repo
+          .getReviewForPr(prId)
+          ?.findings.find((f) => f.comment?.threadId === threadId)
+        const check = summary.checks.find(
+          (c) =>
+            c.publicId === finding?.publicId &&
+            (c.threadId != null ? c.threadId === threadId : c.title === finding?.title)
+        )
+        if (!finding || finding.comment?.status !== 'posted' || !check)
+          throw new Error('The original follow-up comment is no longer available.')
+        const thread = (await syncCommentThreads(prId))?.get(threadId)
+        if (!thread?.commentCount || threadIsTerminal(thread.status))
+          throw new Error('The original conversation is no longer active.')
+        const skill = run.settings?.skills[0]
+        const instructions =
+          repo.getSetting(skillOverrideSettingKey(skill?.id ?? GENERAL_SKILL_ID)) ||
+          skill?.instructions ||
+          ''
+        const context = await followUpContext(pr, summary.base, run.reviewedCommit)
+        const text = await draftFollowUpReply(
+          {
+            instructions,
+            commit: run.reviewedCommit,
+            file: finding.filePath,
+            original: finding.comment.draftText,
+            replies: thread.replies,
+            assessment: { verdict: check.verdict, explanation: check.explanation },
+            changes: await context.evidenceFor(finding)
+          },
+          resolveModel(run.settings?.models[0] || run.model)
+        )
+        if (containsInternalFindingNumber(text, finding.publicId))
+          throw new Error('The draft contained an internal finding number. Please try again.')
+        return ok(text)
+      } catch (e) {
+        return fail(e)
+      }
+    }
+  )
 
   // Run a single reviewer pass for one model. Extracted so it can be reused by
   // both the single-model handler and the multi-model "panel review" handler.

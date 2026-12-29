@@ -48,14 +48,18 @@ vi.mock('../../src/main/secrets', () => ({
   }
 }))
 vi.mock('../../src/main/copilot/auth', () => ({ isSignedIn: vi.fn() }))
-vi.mock('../../src/main/copilot/client', () => ({}))
+vi.mock('../../src/main/copilot/client', () => ({ complete: vi.fn() }))
 vi.mock('../../src/main/mcp/adoClient', () => ({ disconnect: vi.fn() }))
 vi.mock('../../src/main/mcp/adoService', () => ({
+  fetchPullRequestDiffRange: vi.fn(),
+  fetchChangedFiles: vi.fn(),
+  fetchFileContentRest: vi.fn(),
   fetchPullRequestHeadCommit: vi.fn(),
   fetchPullRequestThreads: vi.fn(),
   setPullRequestThreadStatus: vi.fn()
 }))
-vi.mock('../../src/main/agent/reviewer', () => ({
+vi.mock('../../src/main/agent/reviewer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/agent/reviewer')>()),
   locateFindingLine: vi.fn(),
   assessFindingResolution: vi.fn(),
   reviewPullRequest: vi.fn()
@@ -69,8 +73,9 @@ vi.mock('../../src/main/agent/skillStore', () => ({}))
 vi.mock('../../src/main/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }))
-vi.mock('../../src/main/opencode', () => ({}))
+vi.mock('../../src/main/opencode', () => ({ containsInternalFindingNumber: vi.fn() }))
 
+import { complete } from '../../src/main/copilot/client'
 import * as repo from '../../src/main/db/repo'
 import {
   locateFindingLine,
@@ -254,6 +259,70 @@ describe('follow-up reviews', () => {
       }
     }))
     vi.mocked(repo.getReviewForPr, { partial: true }).mockReturnValue({ findings })
+  })
+
+  it('drafts a separate reply from the reviewed changes, live conversation and skill guidance', async () => {
+    vi.mocked(repo.getCurrentRepositoryProfile).mockReturnValue(source)
+    const [run] = repo.listReviewSummaries(1)
+    vi.mocked(repo.listReviewSummaries).mockReturnValue([
+      {
+        ...run,
+        reviewedCommit: 'head',
+        settings: {
+          depth: 'quick',
+          models: ['reviewer'],
+          skills: [],
+          followUp: {
+            base: 'previous',
+            checks: [
+              {
+                publicId: 'F-1',
+                title: 'Issue',
+                threadId: 1,
+                verdict: 'unclear',
+                explanation: 'Rollback not shown'
+              }
+            ]
+          }
+        }
+      }
+    ])
+    vi.mocked(repo.getSetting).mockReturnValue('Ask a question in plain English')
+    vi.mocked(repo.getPostedCommentsForPr).mockReturnValue([{ findingId: 1, threadId: 1 }])
+    vi.mocked(ado.fetchPullRequestThreads).mockResolvedValue([
+      {
+        id: 1,
+        status: 'active',
+        commentCount: 2,
+        replies: [{ author: 'Author', text: 'Moved into a callback', date: null }]
+      }
+    ])
+    vi.mocked(ado.fetchPullRequestDiffRange).mockResolvedValue({ base: 'base', head: 'head' })
+    vi.mocked(ado.fetchChangedFiles).mockResolvedValue([{ path: '/a.ts', changeType: 'edit' }])
+    vi.mocked(ado.fetchFileContentRest).mockImplementation(async (_, version) =>
+      version.commit === 'head' ? 'save(callback)' : 'save()'
+    )
+    const content = 'Does the save roll back if the callback throws?'
+    vi.mocked(complete).mockResolvedValue({ content, toolCalls: [] })
+    registerIpcHandlers()
+    const handler = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === IPC.prDraftFollowUpReply)![1]
+    const draft = (id: number) => handler({} as IpcMainInvokeEvent, 1, id, 1)
+    expect(await draft(99)).toMatchObject({ ok: false })
+    expect(complete).not.toHaveBeenCalled()
+    expect(await draft(run.id)).toEqual({ ok: true, data: content })
+    const [{ model, messages }] = vi.mocked(complete).mock.calls[0]
+    expect(model).toBe('reviewer')
+    expect(messages[0].content).toContain('Ask a question in plain English')
+    expect(JSON.parse(String(messages[1].content))).toMatchObject({
+      original: 'Fix this',
+      commit: 'head',
+      replies: [{ text: 'Moved into a callback' }],
+      changes: expect.stringContaining('+save(callback)'),
+      assessment: { verdict: 'unclear' }
+    })
+    expect(ado.setPullRequestThreadStatus).not.toHaveBeenCalled()
   })
 
   it('only resolves confirmed fixes and stops if the head moves during a batch', async () => {

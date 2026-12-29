@@ -16,10 +16,10 @@ issues in changes since the last review. A panel uses its first model to check
 comments once, then each model reviews the changes.
 
 The results and explanations are saved in review history. Nothing is resolved
-automatically. Choose **Reply** beside an outstanding finding to write a
-follow-up in the original conversation. **Use explanation** copies the review
-explanation into the editor. Only **Post reply** sends it, without resolving
-the thread.
+automatically. Choose **Reply** on a current follow-up to draft a response
+using the reviewed changes, original conversation and review skill instructions.
+You can edit the draft or start typing your own reply while it loads. Only
+**Post reply** sends it to the original thread, without resolving it.
 
 In the latest follow-up results, choose **Resolve** beside a
 verified fix, or **Resolve all verified fixes** to confirm several conversations
