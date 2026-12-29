@@ -229,6 +229,37 @@ describe('review history persistence', () => {
     ])
   })
 
+  it('retains drafts, triage and original anchors when the same model follows up', () => {
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '{}', 'first', {
+      settings: settings(),
+      contributedFindings: []
+    })
+    const [first, second] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'Unposted draft')
+    setFindingStatus(second.id, 'dismissed')
+    updatePullRequestHeadCommit(prId, 'second')
+    setReviewStatus(prId, 'reviewed')
+    const followUp = {
+      base: 'first',
+      checks: [
+        { publicId: 'F-003', title: 'Check', verdict: 'resolved' as const, explanation: 'Fixed' }
+      ]
+    }
+    createReview(prId, 'model', [finding('F-001', 'New issue')], '{}', 'second', {
+      settings: settings({ followUp }),
+      contributedFindings: []
+    })
+    expect(getReviewForPr(prId)?.findings).toMatchObject([
+      { id: first.id, anchorCommit: 'first', comment: { draftText: 'Unposted draft' } },
+      { id: second.id, status: 'dismissed' },
+      { publicId: 'F-003', title: 'New issue', anchorCommit: 'second' }
+    ])
+    expect(listReviewSummaries(prId)).toMatchObject([
+      { settings: { followUp }, createdFindings: ['F-003'] },
+      { reviewedCommit: 'first' }
+    ])
+  })
+
   it('keeps reruns of the same model as separate history entries', () => {
     createReview(prId, 'gpt-reviewer', [finding('F-001')], '{}', 'first', {
       settings: settings(),

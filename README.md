@@ -6,6 +6,19 @@ with a GitHub Copilot–powered agent. Findings are grouped into
 **Blocking / High / Medium / Low / Nit**, each with its own ID and status, and can
 be expanded, explained, drafted into a comment, and posted back to the PR.
 
+## Follow-up reviews
+
+On GitHub and Azure DevOps, the review button defaults to **Follow-up review**
+when the PR has new commits. Use the arrow beside it to choose **Full review**
+instead. Follow-up keeps existing findings and drafts, checks unresolved
+comments you posted from BotSpector (even without replies), and looks for new
+issues in changes since the last review. A panel uses its first model to check
+comments once, then each model reviews the changes.
+
+The results and explanations are saved in review history. A verdict never
+resolves a remote thread. Use **Check PR resolution** on a posted finding
+to check it individually.
+
 ## Finding lines
 
 For GitHub and Azure DevOps, BotSpector gives Copilot numbered diffs and

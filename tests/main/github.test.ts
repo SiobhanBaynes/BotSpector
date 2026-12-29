@@ -604,6 +604,42 @@ describe('GitHub repository access', () => {
     expect(String(request.mock.calls[0][0])).toContain('/repos/org/one/pulls?')
   })
 
+  it('compares the last review with the pinned GitHub head separately from the full PR', async () => {
+    const file = {
+      filename: 'a.ts',
+      status: 'added',
+      additions: 1,
+      deletions: 0,
+      patch: '@@ -0,0 +1 @@\n+new'
+    }
+    const request = mockApi()
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(Response.json([file]))
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(
+        Response.json({
+          merge_base_commit: { sha: 'old' },
+          files: [{ ...file, filename: 'new.ts' }]
+        })
+      )
+    const changes = await githubRepository('test', 'org', 'one').followUp(12, 'old', 'abc')
+    expect(String(request.mock.calls[3][0])).toContain('/compare/old...abc')
+    expect(changes.delta.paths).toEqual(['new.ts'])
+    expect(changes.current.paths).toEqual(['a.ts'])
+    await expect(changes.delta.getDiff('a.ts')).rejects.toThrow('not in')
+  })
+
+  it('does not silently review an unrelated merge base after a force push', async () => {
+    mockApi()
+      .mockResolvedValueOnce(Response.json({ ...pr, changed_files: 0 }))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(pr))
+      .mockResolvedValueOnce(Response.json({ merge_base_commit: { sha: 'other' }, files: [] }))
+    await expect(githubRepository('test', 'org', 'one').followUp(12, 'old', 'abc')).rejects.toThrow(
+      'full review'
+    )
+  })
+
   it('pins file reads to the reviewed head and serves patches without extra calls', async () => {
     const request = mockApi()
     request

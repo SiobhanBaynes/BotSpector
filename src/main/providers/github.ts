@@ -14,7 +14,14 @@ import type {
   PrCommentThread,
   PrThreadId
 } from '../../shared/types'
-import { numberedPatch, patchTool, validFindingLine, type ReviewProvider } from './reviewProvider'
+import {
+  numberedPatch,
+  patchTool,
+  validFindingLine,
+  type ReviewProvider,
+  type FollowUpChanges,
+  type ReviewChanges
+} from './reviewProvider'
 
 function client(token: string) {
   if (!token.trim()) throw new Error('Enter a GitHub repository token.')
@@ -173,6 +180,18 @@ function githubDiff(file: GitHubFile): FileDiff {
     }
   }
   return { path, added, removed, lines, ...(file.status === 'removed' ? { leftSide: true } : {}) }
+}
+
+function githubChanges(files: GitHubFile[]): ReviewChanges {
+  const byPath = new Map(files.map((file) => [file.filename, file]))
+  return {
+    paths: [...byPath.keys()],
+    async getDiff(path) {
+      const file = byPath.get(path.replace(/^\/+/, ''))
+      if (!file) throw new Error(`${path} is not in the GitHub diff.`)
+      return githubDiff(file)
+    }
+  }
 }
 
 function comment(item: {
@@ -540,6 +559,28 @@ export function githubRepository(token: string, owner: string, repo: string) {
     readFile,
     setThreadStatus,
     pendingReview,
+    async followUp(number: number, base: string, head: string): Promise<FollowUpChanges> {
+      const { files } = await snapshot(number, head)
+      let delta: GitHubFile[] = []
+      if (base !== head) {
+        const { data } = await api.repos.compareCommitsWithBasehead({
+          ...repository,
+          basehead: `${base}...${head}`,
+          per_page: 1
+        })
+        // GitHub returns at most 300 files and compares from the merge base after a force push.
+        if (data.merge_base_commit.sha !== base || !data.files || data.files.length >= 300)
+          throw new Error(
+            'GitHub cannot provide a complete comparison with the last review. Run a full review.'
+          )
+        delta = data.files
+      }
+      return {
+        current: githubChanges(files),
+        delta: githubChanges(delta),
+        readFile: (path) => readFile(path.replace(/^\/+/, ''), head)
+      }
+    },
     async assertPublishTarget(number: number, branch: string, head: string) {
       const pr = await get(number)
       if (pr.head.repo?.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase())
@@ -760,7 +801,7 @@ export function githubRepository(token: string, owner: string, repo: string) {
     async getPullRequest(number: number) {
       return mapPullRequest(await get(number))
     },
-    review(expectedHead?: string): Required<ReviewProvider> {
+    review(expectedHead?: string): Required<Omit<ReviewProvider, 'followUpPaths'>> {
       let head = ''
       const patches = new Map<string, GitHubFile>()
       async function getDiff(path: string) {

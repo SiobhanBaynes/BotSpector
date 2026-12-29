@@ -22,8 +22,10 @@ import {
   fetchFileContentRest
 } from '../../../src/main/mcp/adoService'
 import { reviewPullRequest } from '../../../src/main/agent/reviewer'
+import { followUpProvider } from '../../../src/main/providers/reviewProvider'
 import {
   azureDevOps,
+  azureFollowUp,
   azureReview,
   isReadOnlyReviewTool
 } from '../../../src/main/providers/azureDevOps'
@@ -105,6 +107,63 @@ describe('reviewer tool safety', () => {
       expect(await provider.callReadTool('read_patch', { path: '/a.ts' })).toBe('-: -old\n12: +new')
       expect(fetchFileContentRest).toHaveBeenCalledTimes(2)
       expect(fetchFileContentRest).toHaveBeenCalledWith('/a.ts', { commit: 'head' })
+    })
+
+    it('limits Azure follow-up discovery to the previous review range and excludes repeats', async () => {
+      vi.mocked(fetchPullRequestDiffRange).mockResolvedValue({ base: 'base', head: 'head' })
+      vi.mocked(fetchChangedFiles).mockImplementation(async (base) =>
+        base === 'old'
+          ? [{ path: '/a.ts', changeType: 'edit' }]
+          : [{ path: '/b.ts', changeType: 'edit' }]
+      )
+      vi.mocked(fetchFileContentRest).mockResolvedValueOnce('old').mockResolvedValueOnce('new')
+      const changes = await azureFollowUp(42, 'old', 'head', (path) => ({
+        path,
+        added: 1,
+        removed: 0,
+        lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'new' }]
+      }))
+      const provider = followUpProvider('Azure DevOps', 'old', 'head', changes)
+      expect(await provider.callReadTool('read_patch', { path: 'a.ts' })).toBe('1: +new')
+      expect(fetchFileContentRest).toHaveBeenCalledWith('/a.ts', { commit: 'old' })
+      await expect(provider.callReadTool('read_patch', { path: 'b.ts' })).rejects.toThrow('not in')
+      const report = ['a.ts', 'b.ts'].map((file) => ({
+        file,
+        title: 'Already raised',
+        description: 'Details',
+        bucket: 'High',
+        line: 1
+      }))
+      vi.mocked(complete).mockResolvedValueOnce({
+        content: JSON.stringify({ findings: report }),
+        toolCalls: []
+      })
+      const existing: Finding = {
+        id: 1,
+        reviewId: 1,
+        publicId: 'F-001',
+        title: 'Already raised',
+        description: 'Details',
+        filePath: '/a.ts',
+        line: 1,
+        bucket: 'High',
+        model: 'test-model',
+        contributors: [],
+        status: 'open',
+        comment: null,
+        explanation: null
+      }
+      const result = await reviewPullRequest(
+        provider,
+        42,
+        'test-model',
+        undefined,
+        undefined,
+        [],
+        [existing]
+      )
+      expect(result.findings).toEqual([])
+      expect(complete).toHaveBeenCalledTimes(1)
     })
 
     it('refuses to locate a line on a different Azure head', async () => {

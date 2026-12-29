@@ -14,6 +14,8 @@ import type {
   PullRequest,
   Review,
   ReviewDepth,
+  ReviewScope,
+  FollowUpSummary,
   ReviewStatus,
   ReviewSummary,
   Skill
@@ -54,6 +56,11 @@ export function ReviewDetail({
   const [pr, setPr] = useState<PullRequest | null>(null)
   const [review, setReview] = useState<Review | null>(null)
   const [reviewHistory, setReviewHistory] = useState<ReviewSummary[]>([])
+  const lastRun = reviewHistory[0]
+  const previousCommit = lastRun?.reviewedCommit
+  const defaultScope: ReviewScope =
+    previousCommit && pr?.headCommit && previousCommit !== pr.headCommit ? 'follow-up' : 'full'
+  const [dialogScope, setDialogScope] = useState<ReviewScope>('full')
   const [postedComments, setPostedComments] = useState<PostedComment[]>([])
   const [adoDetails, setAdoDetails] = useState<PrAdoDetails | null>(null)
   const [models, setModels] = useState<CopilotModel[]>([])
@@ -286,7 +293,7 @@ export function ReviewDetail({
   }, [prId, load])
 
   async function runReviewFromDialog(): Promise<void> {
-    await runReview(Array.from(dialogModels), selectedSkillId, reviewDepth)
+    await runReview(Array.from(dialogModels), selectedSkillId, reviewDepth, dialogScope)
   }
 
   // Run a review directly with the default model (the split button's main
@@ -294,12 +301,17 @@ export function ReviewDetail({
   async function runDefaultReview(): Promise<void> {
     const model = defaultModel || models[0]?.id
     if (!model) return
-    await runReview([model], selectedSkillId, reviewDepth)
+    await runReview([model], selectedSkillId, reviewDepth, defaultScope)
   }
 
   // Shared review execution used by both the split button's main action and the
   // options dialog. `chosen` with more than one model runs a panel review.
-  async function runReview(chosen: string[], skillId: string, depth: ReviewDepth): Promise<void> {
+  async function runReview(
+    chosen: string[],
+    skillId: string,
+    depth: ReviewDepth,
+    scope: ReviewScope
+  ): Promise<void> {
     if (chosen.length === 0) return
     // Remember this choice so it carries across PRs (reset restores defaults).
     try {
@@ -319,8 +331,8 @@ export function ReviewDetail({
         : `Starting ${depth} review…`
     )
     const res = isPanel
-      ? await window.api.reviewPullRequestPanel(prId, chosen, skillId, depth)
-      : await window.api.reviewPullRequest(prId, chosen[0], skillId, depth)
+      ? await window.api.reviewPullRequestPanel(prId, chosen, skillId, depth, scope)
+      : await window.api.reviewPullRequest(prId, chosen[0], skillId, depth, scope)
     setReviewing(false)
     setProgress('')
     if (res.ok) setReview(res.data)
@@ -332,6 +344,7 @@ export function ReviewDetail({
   // Open the review dialog. Drops any remembered models that are no longer
   // available and, if nothing is left, seeds with the default model.
   function openReviewDialog(): void {
+    setDialogScope(defaultScope)
     setDialogModels((prev) => {
       const available = new Set(models.map((m) => m.id))
       const kept = new Set(Array.from(prev).filter((id) => available.has(id)))
@@ -353,6 +366,7 @@ export function ReviewDetail({
   // Restore the dialog to the app defaults: the general skill and the default
   // model, clearing any remembered choice.
   function resetReviewDialog(): void {
+    setDialogScope(defaultScope)
     setSelectedSkillId('general')
     setReviewDepth('quick')
     setDialogModels(new Set(defaultModel ? [defaultModel] : []))
@@ -451,6 +465,18 @@ export function ReviewDetail({
   }
 
   const allFindings = review?.findings ?? []
+  const followUp = lastRun?.settings?.followUp
+  const newIds = new Set(
+    followUp
+      ? reviewHistory
+          .filter(
+            (run) =>
+              run.settings?.followUp?.base === followUp.base &&
+              run.reviewedCommit === lastRun.reviewedCommit
+          )
+          .flatMap((run) => run.createdFindings)
+      : []
+  )
   const total = allFindings.length
 
   const counts: Record<FindingStatus, number> = {
@@ -629,6 +655,9 @@ export function ReviewDetail({
           selectedSkillId={selectedSkillId}
           onSkillChange={setSelectedSkillId}
           reviewDepth={reviewDepth}
+          scope={reviewDialogOpen ? dialogScope : defaultScope}
+          previousCommit={previousCommit}
+          onScopeChange={setDialogScope}
           onReviewDepthChange={setReviewDepth}
           reviewedModels={new Set(reviewHistory.map((r) => r.model))}
           hasReview={!!review}
@@ -922,6 +951,31 @@ export function ReviewDetail({
           {reviewHistory.length > 0 && (
             <ReviewHistory history={reviewHistory} headCommit={pr?.headCommit ?? ''} />
           )}
+          {followUp && (
+            <div className="ado-panel">
+              <strong>
+                Follow-up review · {followUp.base.slice(0, 8)} →{' '}
+                {lastRun.reviewedCommit?.slice(0, 8)}
+                {lastRun.reviewedCommit !== pr?.headCommit ? ' (previous commit)' : ''}
+              </strong>
+              <FollowUpChecks summary={followUp} />
+              <strong>New findings ({newIds.size})</strong>
+              {allFindings
+                .filter((f) => newIds.has(f.publicId))
+                .map((f) => (
+                  <button
+                    className="btn subtle small-btn"
+                    key={f.id}
+                    onClick={() => {
+                      setFilter('all')
+                      setFindingFocus({ id: f.id, nonce: Date.now() })
+                    }}
+                  >
+                    {f.publicId} · {f.title}
+                  </button>
+                ))}
+            </div>
+          )}
 
           <div className="filter-bar">
             <FilterChip
@@ -1034,6 +1088,25 @@ function FilterChip({
   )
 }
 
+function FollowUpChecks({ summary }: { summary: FollowUpSummary }): JSX.Element {
+  return (
+    <div>
+      <span className="muted small">
+        Outstanding comments checked: {summary.checks.length} · No thread statuses changed
+      </span>
+      {summary.checks.map((check) => (
+        <div className={`resolution-result ${check.verdict}`} key={check.publicId}>
+          <span className="resolution-verdict">
+            {check.publicId} · {capitalize(check.verdict)}
+          </span>{' '}
+          · {check.title}
+          <p className="resolution-explanation">{check.explanation}</p>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 // Immutable review-pass history, including the model, findings attribution, and
 // the exact skill configuration and options used at the time.
 function ReviewHistory({
@@ -1077,6 +1150,12 @@ function ReviewHistory({
               </div>
               {settings ? (
                 <div className="review-history-config small">
+                  {settings.followUp && (
+                    <details>
+                      <summary>Follow-up since {settings.followUp.base.slice(0, 8)}</summary>
+                      <FollowUpChecks summary={settings.followUp} />
+                    </details>
+                  )}
                   <span className="rh-setting">
                     <span className="rh-setting-label">Depth</span>
                     {capitalize(settings.depth)}
@@ -1182,6 +1261,9 @@ function capitalize(s: string): string {
 // normal review; selecting several runs a panel review where each model's
 // findings stack — overlaps become "+1" contributions, unique issues get added.
 function ReviewDialog({
+  scope,
+  previousCommit,
+  onScopeChange,
   open,
   onOpen,
   onClose,
@@ -1201,6 +1283,9 @@ function ReviewDialog({
   onRunDefault,
   onReset
 }: {
+  scope: ReviewScope
+  previousCommit?: string | null
+  onScopeChange: (scope: ReviewScope) => void
   open: boolean
   onOpen: () => void
   onClose: () => void
@@ -1232,12 +1317,14 @@ function ReviewDialog({
           className="btn primary split-main"
           onClick={() => void onRunDefault()}
           disabled={isReviewing || noModels}
-          title={`Run a ${reviewDepth} review with the default model. Use the arrow to change review options.`}
+          title={`Run a ${reviewDepth} ${scope === 'follow-up' ? 'follow-up' : 'full'} review with the default model. Use the arrow to change review options.`}
         >
           {isReviewing ? (
             <>
               <span className="spinner" /> Reviewing…
             </>
+          ) : scope === 'follow-up' ? (
+            'Follow-up review'
           ) : hasReview ? (
             `${capitalize(reviewDepth)} re-review`
           ) : (
@@ -1262,11 +1349,37 @@ function ReviewDialog({
           <div className="panel-review-menu" onClick={(e) => e.stopPropagation()}>
             <div className="panel-review-head">
               <strong>Review this PR</strong>
-              <p className="muted small">
-                Pick a review depth, skill, and one or more models. Several models run as a panel.
-              </p>
+              {!previousCommit && (
+                <p className="muted small">
+                  Pick a review depth, skill, and one or more models. Several models run as a panel.
+                </p>
+              )}
             </div>
 
+            {previousCommit && (
+              <div className="review-dialog-field">
+                <span className="muted small">Review scope</span>
+                <div className="review-depth-options" role="radiogroup" aria-label="Review scope">
+                  {(['full', 'follow-up'] as const).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={scope === value}
+                      className={`review-depth-option${scope === value ? ' active' : ''}`}
+                      onClick={() => onScopeChange(value)}
+                    >
+                      {value === 'full' ? 'Full review' : 'Follow-up review'}
+                    </button>
+                  ))}
+                </div>
+                <span className="muted small">
+                  {scope === 'full'
+                    ? 'Review the entire PR.'
+                    : `Check outstanding posted comments and review changes since ${previousCommit.slice(0, 8)}.`}
+                </span>
+              </div>
+            )}
             <div className="review-dialog-field">
               <span className="muted small">Review depth</span>
               <div className="review-depth-options" role="radiogroup" aria-label="Review depth">

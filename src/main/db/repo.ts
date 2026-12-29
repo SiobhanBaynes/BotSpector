@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'async_hooks'
 import { getDb } from './db'
+import { z } from 'zod'
 import type {
   ChatMessage,
   Comment,
@@ -711,8 +712,9 @@ export function createReview(
       // Drop this review's transient findings, but keep any that have a queued or posted
       // comment or OpenCode work session so their source finding, triage, and
       // resumable work survive the re-review.
-      db.prepare(
-        `DELETE FROM findings
+      if (!run?.settings.followUp)
+        db.prepare(
+          `DELETE FROM findings
          WHERE review_id = @reviewId
            AND review_queued = 0
            AND id NOT IN (
@@ -724,7 +726,7 @@ export function createReview(
              SELECT h.finding_id FROM opencode_handoffs h
              WHERE h.finding_id IS NOT NULL
            )`
-      ).run({ reviewId })
+        ).run({ reviewId })
       db.prepare(
         `UPDATE reviews SET raw_response = ?, reviewed_commit = ?, created_at = datetime('now')
          WHERE id = ?`
@@ -1042,6 +1044,18 @@ export function getReviewForPr(prId: number): Review | null {
   }
 }
 
+const followUpSchema = z.object({
+  base: z.string(),
+  checks: z.array(
+    z.object({
+      publicId: z.string(),
+      title: z.string(),
+      verdict: z.enum(['resolved', 'unresolved', 'unclear']),
+      explanation: z.string()
+    })
+  )
+})
+
 /**
  * List every immutable review pass on a PR, newest first, including its
  * configuration snapshot and findings attribution.
@@ -1123,6 +1137,7 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
       }
 
       return {
+        ...(parsed.followUp ? { followUp: followUpSchema.parse(parsed.followUp) } : {}),
         depth: parsed.depth,
         models: [...parsed.models],
         skills

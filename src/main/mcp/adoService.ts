@@ -448,7 +448,7 @@ export async function fetchChangedFiles(
     `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_apis/git/repositories/` +
     `${encodeURIComponent(repo)}/diffs/commits?baseVersion=${baseCommit}` +
     `&baseVersionType=commit&targetVersion=${headCommit}&targetVersionType=commit` +
-    `&$top=2000&api-version=7.1`
+    `&diffCommonCommit=false&$top=2000&api-version=7.1`
 
   const res = await fetch(url, {
     headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' }
@@ -457,11 +457,14 @@ export async function fetchChangedFiles(
     throw new Error(`Could not load changed files (${res.status})`)
   }
   const data = (await res.json()) as {
+    allChangesIncluded?: boolean
     changes?: Array<{
       item?: { path?: string; isFolder?: boolean; gitObjectType?: string }
       changeType?: string
     }>
   }
+  if (data.allChangesIncluded === false)
+    throw new Error('Azure DevOps returned an incomplete list of changed files.')
   const files: ChangedFile[] = []
   const seen = new Set<string>()
   for (const c of data.changes ?? []) {

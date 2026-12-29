@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { diffLines } from 'diff'
 import { join } from 'path'
 import { IPC } from '../shared/ipc'
-import { needsFindingLine } from '../shared/types'
+import { needsFindingLine, threadIsTerminal } from '../shared/types'
 import type {
   PrCommentThread,
   PrThreadId,
@@ -35,6 +35,8 @@ import type {
   ResolutionAssessment,
   Review,
   ReviewDepth,
+  ReviewScope,
+  FollowUpSummary,
   ReviewRunSettings,
   ReviewStatus,
   ReviewSummary,
@@ -71,7 +73,13 @@ import {
   replyToPullRequestThread,
   postPullRequestComment
 } from './mcp/adoService'
-import { azureDevOps, azureReview } from './providers/azureDevOps'
+import { azureDevOps, azureReview, azureFollowUp } from './providers/azureDevOps'
+import {
+  followUpProvider,
+  numberedPatch,
+  type ReviewProvider,
+  type ReviewChanges
+} from './providers/reviewProvider'
 import { validFindingLine } from './providers/reviewProvider'
 import { githubRepository, listGitHubRepositories } from './providers/github'
 import {
@@ -1390,6 +1398,76 @@ export function registerIpcHandlers(): void {
     }
   })
 
+  interface FollowUp {
+    summary: FollowUpSummary
+    provider: ReviewProvider
+  }
+
+  async function prepareFollowUp(pr: PullRequest, head: string, model: string): Promise<FollowUp> {
+    // Sign-off can advance the mutable PR review marker without an actual review.
+    const base = repo.listReviewSummaries(pr.id)[0]?.reviewedCommit
+    if (!base || !head) throw new Error('Run a full review first to establish a comparison commit.')
+    const findings = (repo.getReviewForPr(pr.id)?.findings ?? []).filter(
+      (f) =>
+        f.comment?.status === 'posted' &&
+        f.comment.threadId != null &&
+        !threadIsTerminal(f.comment.threadStatus)
+    )
+    send(IPC.prReviewProgress, { prId: pr.id, message: 'Comparing with the last review…' })
+    const github = currentGitHub()
+    const changes = github
+      ? await github.followUp(pr.adoPrId, base, head)
+      : await azureFollowUp(pr.adoPrId, base, head, buildFileDiff)
+    const summary: FollowUpSummary = { base, checks: [] }
+    const patches = new Map<string, string>()
+    async function evidence(diff: ReviewChanges, finding: Finding, label: string) {
+      const primary = diff.paths.find(
+        (path) => path.replace(/^\/+/, '') === finding.filePath?.replace(/^\/+/, '')
+      )
+      const files = diff.paths.filter((path) => path !== primary)
+      if (primary) files.unshift(primary)
+      await mapWithConcurrency(files.slice(0, 20), 4, async (path) => {
+        const key = label + path
+        if (patches.has(key)) return
+        const file = await diff.getDiff(path)
+        patches.set(key, file.unavailable ?? numberedPatch(file))
+      })
+      return buildResolutionEvidence(
+        files.slice(0, 20).map((path) => ({ path, patch: patches.get(label + path)! })),
+        primary ?? null,
+        finding.line
+      )
+    }
+    for (const finding of findings) {
+      const comment = finding.comment!
+      send(IPC.prReviewProgress, {
+        prId: pr.id,
+        message: `Checking ${finding.publicId} against the latest code…`
+      })
+      const recent = await evidence(changes.delta, finding, 'delta:')
+      const current = await evidence(changes.current, finding, 'current:')
+      const assessment = await assessFindingResolution(
+        {
+          finding,
+          commentText: comment.draftText,
+          replies: comment.replies,
+          diffEvidence: [
+            recent && `Changes since the previous review:\n${recent}`,
+            current && `Current PR diff:\n${current}`
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        },
+        model
+      )
+      summary.checks.push({ publicId: finding.publicId, title: finding.title, ...assessment })
+    }
+    return {
+      summary,
+      provider: followUpProvider(github ? 'GitHub' : 'Azure DevOps', base, head, changes)
+    }
+  }
+
   // Run a single reviewer pass for one model. Extracted so it can be reused by
   // both the single-model handler and the multi-model "panel review" handler.
   // The caller owns the surrounding lifecycle (setting 'reviewing' status,
@@ -1402,6 +1480,7 @@ export function registerIpcHandlers(): void {
     skillId: string,
     depth: ReviewDepth,
     reviewModels: string[],
+    followUp: FollowUp | undefined,
     onProgress: (message: string) => void
   ): Promise<void> {
     const pr = repo.getPullRequest(prId)
@@ -1411,6 +1490,7 @@ export function registerIpcHandlers(): void {
     const override = repo.getSetting(skillOverrideSettingKey(skill.id))
     const instructions = override || skill.instructions
     const settings: ReviewRunSettings = {
+      ...(followUp ? { followUp: followUp.summary } : {}),
       depth,
       models: [...reviewModels],
       skills: [
@@ -1427,22 +1507,28 @@ export function registerIpcHandlers(): void {
         }
       ]
     }
-    const { findings, additions, raw } = await reviewPullRequest(
-      currentGitHub()?.review(headCommit) ?? azureReview(pr.adoPrId, headCommit, buildFileDiff),
-      pr.adoPrId,
-      model,
-      instructions,
-      onProgress,
-      repo.listPostedComments(prId),
-      // Existing findings the new agent should not duplicate: everything raised
-      // by other models, plus this model's own findings that we preserve (those
-      // with a posted comment).
-      (repo.getReviewForPr(prId)?.findings ?? []).filter(
-        (f) => f.model !== model || f.comment?.status === 'posted' || f.reviewQueued
-      ),
-      skill,
-      depth
-    )
+    const { findings, additions, raw } =
+      followUp?.provider.followUpPaths?.size === 0
+        ? { findings: [], additions: [], raw: '{"findings":[]}' }
+        : await reviewPullRequest(
+            followUp?.provider ??
+              currentGitHub()?.review(headCommit) ??
+              azureReview(pr.adoPrId, headCommit, buildFileDiff),
+            pr.adoPrId,
+            model,
+            instructions,
+            onProgress,
+            followUp ? [] : repo.listPostedComments(prId),
+            // Existing findings the new agent should not duplicate: everything raised
+            // by other models, plus this model's own findings that we preserve (those
+            // with a posted comment).
+            (repo.getReviewForPr(prId)?.findings ?? []).filter(
+              (f) =>
+                !!followUp || f.model !== model || f.comment?.status === 'posted' || f.reviewQueued
+            ),
+            skill,
+            depth
+          )
     const reviewId = repo.createReview(prId, model, findings, raw, headCommit, {
       settings,
       contributedFindings: additions.map((addition) => addition.publicId)
@@ -1495,8 +1581,10 @@ export function registerIpcHandlers(): void {
       prId: number,
       modelArg?: string,
       skillIdArg?: string,
-      depthArg?: string
+      depthArg?: string,
+      scope: ReviewScope = 'full'
     ): Promise<IpcResult<Review>> => {
+      if (scope !== 'full' && scope !== 'follow-up') return fail('Unknown review scope.')
       if (submittingReviews.has(prId)) return fail('Wait for the GitHub submission to finish.')
       try {
         const pr = repo.getPullRequest(prId)
@@ -1510,6 +1598,7 @@ export function registerIpcHandlers(): void {
         try {
           await syncCommentThreads(prId)
         } catch (e) {
+          if (scope === 'follow-up') throw e
           logger.warn(`could not sync comment threads before re-review for pr id ${prId}`, {
             error: (e as Error).message
           })
@@ -1523,8 +1612,17 @@ export function registerIpcHandlers(): void {
         )
 
         const headCommit = await captureHeadCommit(prId)
-        await runReviewerPass(prId, model, headCommit, skillId, depth, [model], (message) =>
-          send(IPC.prReviewProgress, { prId, message })
+        const followUp =
+          scope === 'follow-up' ? await prepareFollowUp(pr, headCommit, model) : undefined
+        await runReviewerPass(
+          prId,
+          model,
+          headCommit,
+          skillId,
+          depth,
+          [model],
+          followUp,
+          (message) => send(IPC.prReviewProgress, { prId, message })
         )
         // A fresh review has untriaged (open) findings, so this lands as
         // 'in_progress'; it only becomes 'reviewed' once every finding is handled.
@@ -1553,8 +1651,10 @@ export function registerIpcHandlers(): void {
       prId: number,
       modelsArg: string[],
       skillIdArg?: string,
-      depthArg?: string
+      depthArg?: string,
+      scope: ReviewScope = 'full'
     ): Promise<IpcResult<Review>> => {
+      if (scope !== 'full' && scope !== 'follow-up') return fail('Unknown review scope.')
       try {
         const pr = repo.getPullRequest(prId)
         if (!pr) throw new Error('Pull request not found')
@@ -1568,6 +1668,7 @@ export function registerIpcHandlers(): void {
         try {
           await syncCommentThreads(prId)
         } catch (e) {
+          if (scope === 'follow-up') throw e
           logger.warn(`could not sync comment threads before panel review for pr id ${prId}`, {
             error: (e as Error).message
           })
@@ -1584,15 +1685,25 @@ export function registerIpcHandlers(): void {
         )
 
         const headCommit = await captureHeadCommit(prId)
-
+        const followUp =
+          scope === 'follow-up' ? await prepareFollowUp(pr, headCommit, models[0]) : undefined
+        let completed = 0
         for (let i = 0; i < models.length; i++) {
           const model = models[i]
           const prefix = `Reviewer ${i + 1}/${models.length} · ${model}`
           send(IPC.prReviewProgress, { prId, message: `${prefix} · starting…` })
           try {
-            await runReviewerPass(prId, model, headCommit, skillId, depth, models, (message) =>
-              send(IPC.prReviewProgress, { prId, message: `${prefix} · ${message}` })
+            await runReviewerPass(
+              prId,
+              model,
+              headCommit,
+              skillId,
+              depth,
+              models,
+              followUp,
+              (message) => send(IPC.prReviewProgress, { prId, message: `${prefix} · ${message}` })
             )
+            completed++
           } catch (e) {
             // Don't abandon the whole panel because one reviewer failed — log,
             // surface via progress, and continue with the remaining models.
@@ -1606,6 +1717,7 @@ export function registerIpcHandlers(): void {
           }
         }
 
+        if (!completed) throw new Error('All selected reviewers failed. No new review was saved.')
         repo.recomputeReviewStatus(prId)
         const review = repo.getReviewForPr(prId)
         if (!review) throw new Error('Review was not saved')

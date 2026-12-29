@@ -249,6 +249,9 @@ export async function reviewPullRequest(
         `${buildReviewDepthBlock(depth)}` +
         `${buildSkillFocusBlock(skill)}` +
         `${buildPriorCommentsBlock(priorComments)}\n\n` +
+        (provider.followUpPaths
+          ? `Report only new issues. Exclude these previous findings:\n${existingFindings.map((f) => `${f.publicId}: ${f.title} (${f.filePath ?? 'general'})`).join('\n')}\n`
+          : '') +
         `Use the available ${provider.name} tools to inspect changed files as needed, then ` +
         `produce your JSON findings report.`
     }
@@ -356,7 +359,19 @@ export async function reviewPullRequest(
   // raised: overlaps become "+1" contributions on the existing finding; the rest
   // stay as new findings from this model.
   onProgress('Reconciling with other agents’ findings…')
-  const merged = await mergeAgainstExisting(report.findings, existingFindings, model, prNumber)
+  const paths = provider.followUpPaths
+  const candidates = paths
+    ? report.findings.filter((f) => {
+        const path = f.filePath?.replace(/^\/+/, '')
+        if (path && !paths.has(path)) return false
+        return !existingFindings.some(
+          (previous) =>
+            previous.filePath?.replace(/^\/+/, '') === path &&
+            previous.title.trim().toLowerCase() === f.title.trim().toLowerCase()
+        )
+      })
+    : report.findings
+  const merged = await mergeAgainstExisting(candidates, existingFindings, model, prNumber, !!paths)
   if (provider.getDiff && merged.findings.length) {
     onProgress('Checking finding lines against the diff…')
     for (const finding of merged.findings) {
@@ -499,7 +514,8 @@ async function mergeAgainstExisting(
   candidates: NewFinding[],
   existing: Finding[],
   model: string,
-  prNumber: number
+  prNumber: number,
+  followUp: boolean
 ): Promise<{ findings: NewFinding[]; additions: FindingContribution[] }> {
   if (existing.length === 0 || candidates.length === 0) {
     return { findings: candidates, additions: [] }
@@ -537,9 +553,22 @@ async function mergeAgainstExisting(
     const parsed = mergeReportSchema.safeParse(JSON.parse(raw))
     if (parsed.success) decisions = parsed.data.decisions
   } catch (e) {
+    if (followUp) throw e
     logger.warn(`review pr#${prNumber}: merge step failed, keeping all candidates as new`, {
       error: (e as Error).message
     })
+  }
+
+  if (
+    followUp &&
+    (decisions.length !== candidates.length ||
+      !candidates.every((_, i) =>
+        decisions.some(
+          (d) => d.candidateIndex === i && (!d.duplicateOf || existingIds.has(d.duplicateOf.trim()))
+        )
+      ))
+  ) {
+    throw new Error('Could not check all follow-up findings for duplicates. Retry the review.')
   }
 
   const dupByIndex = new Map<number, string>()

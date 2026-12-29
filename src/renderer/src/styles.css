@@ -2137,6 +2137,8 @@ a {
   background: transparent;
 }
 .panel-review-menu {
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
   position: absolute;
   top: calc(100% + 6px);
   right: 0;

@@ -6,7 +6,13 @@ import {
   getPullRequestContext
 } from '../mcp/adoService'
 import type { FileDiff } from '../../shared/types'
-import { numberedPatch, patchTool, type ReviewProvider } from './reviewProvider'
+import {
+  numberedPatch,
+  patchTool,
+  type ReviewProvider,
+  type FollowUpChanges,
+  type ReviewChanges
+} from './reviewProvider'
 
 // Only expose known reads. Whole-PR changes are too large for the model;
 // the seed context already lists changed files for individual inspection.
@@ -93,6 +99,57 @@ export const azureDevOps: ReviewProvider = {
   }
 }
 
+async function azureChanges(
+  base: string,
+  head: string,
+  buildDiff: (path: string, before: string, after: string) => FileDiff
+): Promise<ReviewChanges> {
+  const files = base === head ? [] : await fetchChangedFiles(base, head)
+  const cache = new Map<string, FileDiff>()
+  return {
+    paths: files.map((f) => f.path),
+    async getDiff(path) {
+      const file = files.find((f) => f.path.replace(/^\/+/, '') === path.replace(/^\/+/, ''))
+      if (!file) throw new Error(`${path} is not in the Azure DevOps diff.`)
+      const cached = cache.get(file.path)
+      if (cached) return cached
+      const [before, after] = await Promise.all([
+        fetchFileContentRest(file.path, { commit: base }),
+        fetchFileContentRest(file.path, { commit: head })
+      ])
+      if (before == null || after == null)
+        throw new Error(`Could not read both versions of ${path}.`)
+      const diff = buildDiff(file.path, before, after)
+      cache.set(file.path, diff)
+      return diff
+    }
+  }
+}
+
+export async function azureFollowUp(
+  prNumber: number,
+  previous: string,
+  head: string,
+  buildDiff: (path: string, before: string, after: string) => FileDiff
+): Promise<FollowUpChanges> {
+  const range = await fetchPullRequestDiffRange(prNumber)
+  if (!range.base || range.head !== head)
+    throw new Error('The Azure DevOps PR changed. Refresh and try again.')
+  const [current, delta] = await Promise.all([
+    azureChanges(range.base, head, buildDiff),
+    azureChanges(previous, head, buildDiff)
+  ])
+  return {
+    current,
+    delta,
+    async readFile(path) {
+      const content = await fetchFileContentRest(path, { commit: head })
+      if (content == null) throw new Error(`Could not read ${path}.`)
+      return content
+    }
+  }
+}
+
 export function azureReview(
   prNumber: number,
   expectedHead: string,
@@ -102,24 +159,11 @@ export function azureReview(
     const { base, head } = await fetchPullRequestDiffRange(prNumber)
     if (!base || !head || head !== expectedHead)
       throw new Error('The Azure DevOps PR changed. Refresh and review the latest commit.')
-    return { base, head, files: await fetchChangedFiles(base, head) }
+    return azureChanges(base, head, buildDiff)
   }
   let snapshot: ReturnType<typeof changes> | undefined
-  const cache = new Map<string, FileDiff>()
   async function getDiff(path: string) {
-    const { base, head, files } = await (snapshot ??= changes())
-    const file = files.find((f) => f.path.replace(/^\/+/, '') === path.replace(/^\/+/, ''))
-    if (!file) throw new Error(`${path} is not in the Azure DevOps diff.`)
-    const cached = cache.get(file.path)
-    if (cached) return cached
-    const [before, after] = await Promise.all([
-      fetchFileContentRest(file.path, { commit: base }),
-      fetchFileContentRest(file.path, { commit: head })
-    ])
-    if (before == null || after == null) throw new Error(`Could not read both versions of ${path}.`)
-    const diff = buildDiff(file.path, before, after)
-    cache.set(file.path, diff)
-    return diff
+    return (await (snapshot ??= changes())).getDiff(path)
   }
   return {
     ...azureDevOps,

@@ -10,12 +10,24 @@ import type {
   Settings
 } from '../../src/shared/types'
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }))
+vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn() },
+  BrowserWindow: { getAllWindows: () => [] }
+}))
 vi.mock('../../src/main/db/repo', () => ({
   getCurrentRepositoryProfile: vi.fn(),
   withPullRequestProfile: vi.fn(),
   getPullRequest: vi.fn(),
   getReviewForPr: vi.fn(),
+  listReviewSummaries: vi.fn(),
+  getPostedCommentsForPr: vi.fn(),
+  listPostedComments: vi.fn(),
+  setReviewStatus: vi.fn(),
+  updatePullRequestSummary: vi.fn(),
+  updatePullRequestHeadCommit: vi.fn(),
+  createReview: vi.fn(),
+  applyContributions: vi.fn(),
+  recomputeReviewStatus: vi.fn(),
   getFinding: vi.fn(),
   setFindingLine: vi.fn(),
   listRepositoryProfiles: vi.fn(),
@@ -36,14 +48,28 @@ vi.mock('../../src/main/copilot/auth', () => ({ isSignedIn: vi.fn() }))
 vi.mock('../../src/main/copilot/client', () => ({}))
 vi.mock('../../src/main/mcp/adoClient', () => ({ disconnect: vi.fn() }))
 vi.mock('../../src/main/mcp/adoService', () => ({}))
-vi.mock('../../src/main/agent/reviewer', () => ({ locateFindingLine: vi.fn() }))
-vi.mock('../../src/main/agent/skills', () => ({}))
+vi.mock('../../src/main/agent/reviewer', () => ({
+  locateFindingLine: vi.fn(),
+  assessFindingResolution: vi.fn(),
+  reviewPullRequest: vi.fn()
+}))
+vi.mock('../../src/main/agent/skills', () => ({
+  GENERAL_SKILL_ID: 'general',
+  getSkill: () => ({ id: 'general', instructions: 'Review changes' }),
+  skillOverrideSettingKey: () => ''
+}))
 vi.mock('../../src/main/agent/skillStore', () => ({}))
-vi.mock('../../src/main/logger', () => ({}))
+vi.mock('../../src/main/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+}))
 vi.mock('../../src/main/opencode', () => ({}))
 
 import * as repo from '../../src/main/db/repo'
-import { locateFindingLine } from '../../src/main/agent/reviewer'
+import {
+  locateFindingLine,
+  assessFindingResolution,
+  reviewPullRequest
+} from '../../src/main/agent/reviewer'
 import { secrets } from '../../src/main/secrets'
 import { disconnect } from '../../src/main/mcp/adoClient'
 import { registerIpcHandlers } from '../../src/main/ipc'
@@ -162,6 +188,128 @@ describe('automatic finding locations', () => {
     expect(repo.setFindingLine).toHaveBeenCalledExactlyOnceWith(1, 'head', 1)
     expect(locateFindingLine).toHaveBeenCalledTimes(2)
     expect(request).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('follow-up reviews', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('checks unanswered comments once per panel and compares every model with the same saved review', async () => {
+    vi.resetAllMocks()
+    vi.mocked(repo.listRepositoryProfiles).mockReturnValue([])
+    vi.mocked(repo.withPullRequestProfile).mockImplementation((_id, run) => run())
+    vi.mocked(repo.getCurrentRepositoryProfile).mockReturnValue({ ...source, provider: 'github' })
+    vi.mocked(secrets.getGitHubPat).mockReturnValue('test')
+    vi.mocked(repo.getPullRequest, { partial: true }).mockReturnValue({
+      id: 1,
+      adoPrId: 6,
+      headCommit: 'head',
+      reviewedCommit: 'head'
+    })
+    vi.mocked(repo.listReviewSummaries).mockReturnValue([
+      {
+        id: 1,
+        model: 'one',
+        reviewedCommit: 'previous',
+        createdAt: '',
+        settings: null,
+        createdFindings: [],
+        contributedFindings: []
+      }
+    ])
+    vi.mocked(repo.getPostedCommentsForPr).mockReturnValue([])
+    vi.mocked(repo.getSetting).mockReturnValue('')
+    vi.mocked(repo.listPostedComments).mockReturnValue([])
+    const findings: Finding[] = ['active', 'fixed'].map((threadStatus, i) => ({
+      id: i + 1,
+      publicId: `F-${i + 1}`,
+      reviewId: 1,
+      model: 'one',
+      title: 'Issue',
+      description: 'Issue',
+      bucket: 'High',
+      status: 'posted',
+      filePath: 'a.ts',
+      line: 1,
+      contributors: [],
+      explanation: null,
+      comment: {
+        id: i + 1,
+        findingId: i + 1,
+        status: 'posted',
+        threadId: i + 1,
+        threadStatus,
+        draftText: 'Fix this',
+        replies: [],
+        replyCount: 0,
+        postedAt: null
+      }
+    }))
+    vi.mocked(repo.getReviewForPr, { partial: true }).mockReturnValue({ findings })
+    const file = {
+      filename: 'a.ts',
+      status: 'added',
+      additions: 1,
+      deletions: 0,
+      patch: '@@ -0,0 +1 @@\n+fixed'
+    }
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method !== 'GET') throw new Error('No remote writes expected')
+      const path = new URL(String(url)).pathname
+      if (path.endsWith('/files')) return Response.json([file])
+      if (path.endsWith('/compare/previous...head'))
+        return Response.json({ merge_base_commit: { sha: 'previous' }, files: [file] })
+      if (path.endsWith('/pulls/6'))
+        return Response.json({
+          head: { sha: 'head', ref: 'topic' },
+          base: { sha: 'base', ref: 'main' },
+          changed_files: 1
+        })
+      throw new Error(`Unexpected API call: ${path}`)
+    })
+    vi.stubGlobal('fetch', request)
+    vi.mocked(assessFindingResolution).mockResolvedValue({
+      verdict: 'resolved',
+      explanation: 'Fixed in code'
+    })
+    vi.mocked(reviewPullRequest).mockResolvedValue({ findings: [], additions: [], raw: '{}' })
+    registerIpcHandlers()
+    const handler = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === IPC.prReviewPanel)?.[1]
+    expect(
+      await handler?.({} as IpcMainInvokeEvent, 1, ['one', 'two'], 'general', 'quick', 'follow-up')
+    ).toEqual({ ok: true, data: { findings } })
+    expect(assessFindingResolution).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        finding: findings[0],
+        replies: [],
+        diffEvidence: expect.stringContaining('+fixed')
+      }),
+      'one'
+    )
+    expect(reviewPullRequest).toHaveBeenCalledTimes(2)
+    for (const call of vi.mocked(reviewPullRequest).mock.calls) {
+      expect(call[0].followUpPaths).toEqual(new Set(['a.ts']))
+      expect(call[6]).toEqual(findings)
+    }
+    expect(repo.createReview).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(repo.createReview).mock.calls[1][5]?.settings.followUp).toMatchObject({
+      base: 'previous',
+      checks: [{ publicId: 'F-1', verdict: 'resolved' }]
+    })
+    expect(request.mock.calls.filter(([url]) => String(url).includes('/compare/'))).toHaveLength(1)
+
+    const [run] = repo.listReviewSummaries(1)
+    vi.mocked(repo.listReviewSummaries).mockReturnValue([{ ...run, reviewedCommit: 'head' }])
+    const single = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === IPC.prReview)?.[1]
+    expect(
+      await single?.({} as IpcMainInvokeEvent, 1, 'one', 'general', 'quick', 'follow-up')
+    ).toEqual({ ok: true, data: { findings } })
+    expect(assessFindingResolution).toHaveBeenCalledTimes(2)
+    expect(reviewPullRequest).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls.filter(([url]) => String(url).includes('/compare/'))).toHaveLength(1)
   })
 })
 

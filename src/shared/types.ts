@@ -18,6 +18,7 @@ export type ReviewStatus =
   | 'error'
 
 export type ReviewDepth = 'quick' | 'intensive'
+export type ReviewScope = 'full' | 'follow-up'
 
 export interface RepositoryProfile {
   provider: 'azure' | 'github'
@@ -233,6 +234,7 @@ export interface ReviewSkillSnapshot {
 }
 
 export interface ReviewRunSettings {
+  followUp?: FollowUpSummary
   depth: ReviewDepth
   models: string[]
   skills: ReviewSkillSnapshot[]
@@ -277,6 +279,15 @@ export interface CopilotModel {
 export interface ResolutionAssessment {
   verdict: 'resolved' | 'unresolved' | 'unclear'
   explanation: string
+}
+
+export interface FollowUpSummary {
+  base: string
+  checks: (ResolutionAssessment & { publicId: string; title: string })[]
+}
+
+export function threadIsTerminal(status: string | null): boolean {
+  return ['fixed', 'closed', 'wontfix', 'bydesign'].includes((status ?? '').toLowerCase())
 }
 
 export interface FindingThreadResolutionResult {

@@ -8,7 +8,7 @@ import type {
   ResolutionAssessment
 } from '../../../shared/types'
 import { Markdown } from './Markdown'
-import { needsFindingLine } from '../../../shared/types'
+import { needsFindingLine, threadIsTerminal } from '../../../shared/types'
 
 interface Props {
   github: boolean
@@ -78,10 +78,6 @@ function threadStateClass(status: string | null): string {
     default:
       return 'unknown'
   }
-}
-
-function threadIsTerminal(status: string | null): boolean {
-  return ['fixed', 'closed', 'wontfix', 'bydesign'].includes((status ?? '').toLowerCase())
 }
 
 // Azure DevOps comment-thread statuses we can set from the app.
@@ -885,7 +881,7 @@ export function FindingCard({
                     ))}
                   </div>
 
-                  {finding.comment.replyCount > 0 && !openCodeHandoff && (
+                  {!openCodeHandoff && (
                     <div className="resolution-check">
                       <button
                         className="btn subtle small-btn"

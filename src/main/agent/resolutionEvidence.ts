@@ -16,7 +16,8 @@ function normalizedPath(path: string): string {
 
 export function buildResolutionEvidence(
   files: (ResolutionFileVersion | { path: string; patch: string })[],
-  primaryPath: string | null
+  primaryPath: string | null,
+  primaryLine?: number | null
 ): string {
   const primary = primaryPath ? normalizedPath(primaryPath) : null
   const uniqueFiles = new Map<string, (typeof files)[number]>()
@@ -48,9 +49,24 @@ export function buildResolutionEvidence(
             'head',
             { context: 3 }
           )
+    // Follow-up patches are numbered. Centre large files on the previous comment,
+    // even when its exact line has since moved or disappeared.
+    let start = 0
+    if (primaryLine && file.path === primary && patch.length > MAX_FILE_CHARS) {
+      let distance = Infinity
+      for (const match of patch.matchAll(/^(\d+): /gm)) {
+        const next = Math.abs(Number(match[1]) - primaryLine)
+        if (next >= distance) continue
+        distance = next
+        start = Math.max(
+          0,
+          Math.min(match.index - MAX_FILE_CHARS / 2, patch.length - MAX_FILE_CHARS)
+        )
+      }
+    }
     const section =
       patch.length > MAX_FILE_CHARS
-        ? `${patch.slice(0, MAX_FILE_CHARS)}\n... (file diff truncated)`
+        ? `${start ? `--- ${file.path} (excerpt)\n...` : ''}${patch.slice(start, start + MAX_FILE_CHARS)}\n... (file diff truncated)`
         : patch
     if (usedChars + section.length > MAX_TOTAL_CHARS) break
     sections.push(section)

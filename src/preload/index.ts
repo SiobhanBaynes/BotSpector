@@ -31,6 +31,7 @@ import type {
   ResolutionAssessment,
   Review,
   ReviewDepth,
+  ReviewScope,
   ReviewStatus,
   ReviewSummary,
   Settings,
@@ -204,15 +205,18 @@ const api = {
     prId: number,
     model?: string,
     skillId?: string,
-    depth?: ReviewDepth
-  ): Promise<IpcResult<Review>> => ipcRenderer.invoke(IPC.prReview, prId, model, skillId, depth),
+    depth?: ReviewDepth,
+    scope?: ReviewScope
+  ): Promise<IpcResult<Review>> =>
+    ipcRenderer.invoke(IPC.prReview, prId, model, skillId, depth, scope),
   reviewPullRequestPanel: (
     prId: number,
     models: string[],
     skillId?: string,
-    depth?: ReviewDepth
+    depth?: ReviewDepth,
+    scope?: ReviewScope
   ): Promise<IpcResult<Review>> =>
-    ipcRenderer.invoke(IPC.prReviewPanel, prId, models, skillId, depth),
+    ipcRenderer.invoke(IPC.prReviewPanel, prId, models, skillId, depth, scope),
   onReviewProgress: (cb: (p: ReviewProgress) => void): (() => void) => {
     const handler = (_e: unknown, payload: ReviewProgress): void => cb(payload)
     ipcRenderer.on(IPC.prReviewProgress, handler)
