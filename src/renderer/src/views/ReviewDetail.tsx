@@ -157,6 +157,12 @@ export function ReviewDetail({
     []
   )
 
+  const openFinding = useCallback((findingId: number) => {
+    setFilter('all')
+    setTab('review')
+    setFindingFocus((current) => ({ id: findingId, nonce: (current?.nonce ?? 0) + 1 }))
+  }, [])
+
   const openFindingFromChat = useCallback(
     (findingId: number) => {
       const finding = review?.findings.find((candidate) => candidate.id === findingId)
@@ -171,11 +177,9 @@ export function ReviewDetail({
           nonce: Date.now()
         })
       }
-      setFilter('all')
-      setTab('review')
-      setFindingFocus((current) => ({ id: findingId, nonce: (current?.nonce ?? 0) + 1 }))
+      openFinding(findingId)
     },
-    [review]
+    [review, openFinding]
   )
 
   const load = useCallback(async () => {
@@ -988,7 +992,12 @@ export function ReviewDetail({
           </div>
 
           {reviewHistory.length > 0 && (
-            <ReviewHistory history={reviewHistory} headCommit={pr?.headCommit ?? ''} />
+            <ReviewHistory
+              history={reviewHistory}
+              headCommit={pr?.headCommit ?? ''}
+              findings={allFindings}
+              onOpenFinding={openFinding}
+            />
           )}
           {followUp && (
             <div className="ado-panel">
@@ -999,6 +1008,8 @@ export function ReviewDetail({
               </strong>
               <FollowUpChecks
                 summary={followUp}
+                findings={allFindings}
+                onOpenFinding={openFinding}
                 fixes={fixes}
                 resolving={resolving}
                 onResolve={resolveVerified}
@@ -1010,10 +1021,7 @@ export function ReviewDetail({
                   <button
                     className="btn subtle small-btn"
                     key={f.id}
-                    onClick={() => {
-                      setFilter('all')
-                      setFindingFocus({ id: f.id, nonce: Date.now() })
-                    }}
+                    onClick={() => openFinding(f.id)}
                   >
                     {f.publicId} · {f.title}
                   </button>
@@ -1134,11 +1142,15 @@ function FilterChip({
 
 function FollowUpChecks({
   summary,
+  findings,
+  onOpenFinding,
   fixes = [],
   resolving,
   onResolve
 }: {
   summary: FollowUpSummary
+  findings: Finding[]
+  onOpenFinding: (id: number) => void
   fixes?: Finding[]
   resolving?: boolean
   onResolve?: (selected: Finding[]) => Promise<void>
@@ -1159,16 +1171,29 @@ function FollowUpChecks({
       </div>
       {summary.checks.map((check) => {
         const fix = fixes.find((f) => f.publicId === check.publicId)
+        const finding = findings.find(
+          (f) =>
+            f.publicId === check.publicId &&
+            (check.threadId != null
+              ? f.comment?.threadId === check.threadId
+              : f.title === check.title)
+        )
         return (
           <div className={`resolution-result ${check.verdict}`} key={check.publicId}>
             <div className="follow-up-row">
-              <span>
+              <button
+                type="button"
+                className="follow-up-heading"
+                disabled={!finding}
+                title={finding ? `Open ${check.publicId}` : 'Finding no longer available'}
+                onClick={() => finding && onOpenFinding(finding.id)}
+              >
                 <span className="resolution-verdict">
                   {check.publicId} ·{' '}
                   {check.verdict === 'resolved' ? 'Fix verified' : capitalize(check.verdict)}
                 </span>{' '}
                 · {check.title}
-              </span>
+              </button>
               {onResolve && fix && (
                 <button
                   className="btn small-btn"
@@ -1192,9 +1217,13 @@ function FollowUpChecks({
 // the exact skill configuration and options used at the time.
 function ReviewHistory({
   history,
+  findings,
+  onOpenFinding,
   headCommit
 }: {
   history: ReviewSummary[]
+  findings: Finding[]
+  onOpenFinding: (id: number) => void
   headCommit: string
 }): JSX.Element {
   return (
@@ -1234,7 +1263,11 @@ function ReviewHistory({
                   {settings.followUp && (
                     <details>
                       <summary>Follow-up since {settings.followUp.base.slice(0, 8)}</summary>
-                      <FollowUpChecks summary={settings.followUp} />
+                      <FollowUpChecks
+                        summary={settings.followUp}
+                        findings={findings}
+                        onOpenFinding={onOpenFinding}
+                      />
                     </details>
                   )}
                   <span className="rh-setting">

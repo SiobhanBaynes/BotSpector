@@ -984,6 +984,21 @@ a {
   justify-content: space-between;
   gap: 8px;
 }
+.follow-up-heading {
+  flex: 1;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.follow-up-heading:enabled {
+  cursor: pointer;
+}
+.follow-up-heading:enabled:hover {
+  text-decoration: underline;
+}
 .resolution-result {
   margin-top: 8px;
   padding: 8px 10px;
