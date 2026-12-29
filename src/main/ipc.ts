@@ -255,16 +255,16 @@ async function syncCommentThreads(prId: number): Promise<void> {
     fetchPullRequestThreads(pr.adoPrId))
   const byId = new Map(threads.map((t) => [t.id, t]))
   for (const c of live) {
-    const t = byId.get(c.adoThreadId)
+    const t = byId.get(c.threadId)
     if (!t) continue
     const replies = Math.max(0, t.commentCount - 1)
     repo.updateCommentThreadState(c.findingId, t.status, replies, t.replies)
   }
   for (const c of durable) {
-    const t = byId.get(c.adoThreadId)
+    const t = byId.get(c.threadId)
     if (!t) continue
     const replies = Math.max(0, t.commentCount - 1)
-    repo.updatePostedCommentThreadState(prId, c.adoThreadId, t.status, replies, t.replies)
+    repo.updatePostedCommentThreadState(prId, c.threadId, t.status, replies, t.replies)
   }
 }
 
@@ -404,12 +404,15 @@ export function registerIpcHandlers(): void {
             input.adoOrg.trim(),
             input.adoRepo.trim()
           ).validate()
-          const saved = repo.saveRepositoryProfile(profileId, {
-            ...input,
-            localCheckoutPath: normalizedCheckout,
-            myIdentity: login
-          })
-          if (pat) secrets.setGitHubPat(saved.id, pat)
+          repo.saveRepositoryProfile(
+            profileId,
+            {
+              ...input,
+              localCheckoutPath: normalizedCheckout,
+              myIdentity: login
+            },
+            pat ? (id) => secrets.setGitHubPat(id, pat) : undefined
+          )
           return ok(readSettings())
         }
         if (patSourceProfileId) {
@@ -724,9 +727,7 @@ export function registerIpcHandlers(): void {
         if (repo.getSetting('activeRepositoryProfileId') !== activeProfile.id) {
           return ok(repo.listPullRequests(activeProfile.id))
         }
-        // Keep posted-comment reply counts fresh for the list badges. Run the
-        // per-PR calls with bounded concurrency so a large queue
-        // refreshes in seconds rather than minutes (sequential was far too slow).
+        // Refresh reply badges on both providers, limiting concurrent requests to the remote API.
         await mapWithConcurrency(
           repo.getPrIdsWithPostedComments(activeProfile.id),
           6,
@@ -1062,7 +1063,7 @@ export function registerIpcHandlers(): void {
                 repo.markCommentPosted(finding.id, threadId)
                 repo.recordPostedComment({
                   prId,
-                  adoThreadId: threadId,
+                  threadId,
                   findingPublicId: finding.publicId,
                   findingTitle: finding.title,
                   bucket: finding.bucket,
@@ -2288,7 +2289,7 @@ export function registerIpcHandlers(): void {
     async (_e, findingId: number, status: string): Promise<IpcResult<Review | null>> => {
       try {
         const finding = repo.getFinding(findingId)
-        if (!finding?.comment?.adoThreadId) {
+        if (!finding?.comment?.threadId) {
           throw new Error('This finding has no posted comment thread to update')
         }
         const review = repo.getReviewById(finding.reviewId)
@@ -2296,12 +2297,12 @@ export function registerIpcHandlers(): void {
         if (!pr) throw new Error('Could not find the pull request for this finding')
         const github = currentGitHub()
         if (github) {
-          await github.setThreadStatus(pr.adoPrId, finding.comment.adoThreadId, status)
+          await github.setThreadStatus(pr.adoPrId, finding.comment.threadId, status)
         } else {
-          await setPullRequestThreadStatus(pr.adoPrId, finding.comment.adoThreadId, status)
+          await setPullRequestThreadStatus(pr.adoPrId, finding.comment.threadId, status)
         }
         logger.info(
-          `set comment thread ${finding.comment.adoThreadId} to '${status}' on PR #${pr.adoPrId}`
+          `set comment thread ${finding.comment.threadId} to '${status}' on PR #${pr.adoPrId}`
         )
         // Refresh local thread status/replies to reflect the change.
         await syncCommentThreads(pr.id)
@@ -2321,7 +2322,7 @@ export function registerIpcHandlers(): void {
     ): Promise<IpcResult<FindingThreadResolutionResult>> => {
       try {
         const finding = repo.getFinding(findingId)
-        if (!finding?.comment?.adoThreadId) {
+        if (!finding?.comment?.threadId) {
           throw new Error('This finding has no posted comment thread to resolve')
         }
         if (typeof content !== 'string') throw new Error('Enter a valid reply')
@@ -2340,7 +2341,7 @@ export function registerIpcHandlers(): void {
         const github = currentGitHub()
         const result = await (github?.replyAndResolve ?? replyAndResolvePullRequestThread)(
           pr.adoPrId,
-          finding.comment.adoThreadId,
+          finding.comment.threadId,
           text
         )
         let warning = result.warning
@@ -2352,7 +2353,7 @@ export function registerIpcHandlers(): void {
         }
         logger.info(`commented on finding ${finding.publicId} thread`, {
           adoPrId: pr.adoPrId,
-          threadId: finding.comment.adoThreadId,
+          threadId: finding.comment.threadId,
           resolved: result.resolved
         })
         return ok({ resolved: result.resolved, warning })
@@ -2415,7 +2416,7 @@ export function registerIpcHandlers(): void {
       if (threadId != null) {
         repo.recordPostedComment({
           prId: pr.id,
-          adoThreadId: threadId,
+          threadId,
           findingPublicId: finding.publicId,
           findingTitle: finding.title,
           bucket: finding.bucket,

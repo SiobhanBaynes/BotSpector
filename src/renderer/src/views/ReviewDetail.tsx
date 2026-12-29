@@ -185,7 +185,7 @@ export function ReviewDetail({
     if (reviewRes.ok) {
       setReview(reviewRes.data)
       // If any comments were posted, refresh their thread status in the background.
-      const hasPosted = reviewRes.data?.findings.some((f) => f.comment?.adoThreadId != null)
+      const hasPosted = reviewRes.data?.findings.some((f) => f.comment?.threadId != null)
       if (hasPosted) {
         const refreshed = await window.api.refreshComments(prId)
         if (refreshed.ok && refreshed.data) setReview(refreshed.data)
@@ -442,7 +442,7 @@ export function ReviewDetail({
     else setError(res.error)
   }
 
-  const hasPostedComments = (review?.findings ?? []).some((f) => f.comment?.adoThreadId != null)
+  const hasPostedComments = (review?.findings ?? []).some((f) => f.comment?.threadId != null)
 
   async function refreshComments(): Promise<void> {
     const res = await window.api.refreshComments(prId)
@@ -472,11 +472,11 @@ export function ReviewDetail({
 
   // Comments we posted in earlier reviews whose finding is no longer part of the
   // current review (e.g. after a re-review). These would otherwise be invisible,
-  // so surface them with their Azure DevOps thread status and conversation.
+  // so surface them with their thread status and conversation.
   const currentThreadIds = new Set(
-    allFindings.map((f) => f.comment?.adoThreadId).filter((id): id is number => id != null)
+    allFindings.map((f) => f.comment?.threadId).filter((id): id is number => id != null)
   )
-  const priorComments = postedComments.filter((c) => !currentThreadIds.has(c.adoThreadId))
+  const priorComments = postedComments.filter((c) => !currentThreadIds.has(c.threadId))
 
   // Reflect an in-progress review even after remounting: the local flag is lost
   // on navigation, but the PR's persisted status tells us it's still running.

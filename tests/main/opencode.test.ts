@@ -150,7 +150,7 @@ describe('OpenCode handoff context', () => {
         {
           id: 1,
           prId: 1,
-          adoThreadId: 10,
+          threadId: 10,
           findingPublicId: 'F-001',
           findingTitle: 'Validate input',
           bucket: 'High',
@@ -203,7 +203,7 @@ describe('OpenCode handoff context', () => {
           findingId: 17,
           draftText: 'Please validate this input.',
           status: 'posted',
-          adoThreadId: 30,
+          threadId: 30,
           postedAt: '2026-09-07',
           threadStatus: 'active',
           replyCount: 1,

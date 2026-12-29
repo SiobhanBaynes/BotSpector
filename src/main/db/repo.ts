@@ -186,7 +186,8 @@ export function withFindingProfile<T>(findingId: number, operation: () => Promis
 
 export function saveRepositoryProfile(
   profileId: string | null,
-  input: RepositoryProfileInput
+  input: RepositoryProfileInput,
+  saveToken?: (profileId: string) => void
 ): RepositoryProfile {
   const normalized = normalizeRepositoryProfile(input)
   const db = getDb()
@@ -287,6 +288,8 @@ export function saveRepositoryProfile(
     if (!getActiveRepositoryProfile() || getSetting('activeRepositoryProfileId') === saved.id) {
       projectActiveProfile(saved)
     }
+    // Use the final ID (including restored profiles) before committing the SQLite changes.
+    saveToken?.(saved.id)
     return saved
   })()
 }
@@ -957,7 +960,7 @@ function mapComment(row: CommentRow): Comment {
     draftText: row.draft_text,
     status: row.status as Comment['status'],
     postedAt: row.posted_at,
-    adoThreadId: row.ado_thread_id,
+    threadId: row.ado_thread_id,
     threadStatus: row.thread_status ?? null,
     replyCount: row.reply_count ?? 0,
     replies
@@ -1255,29 +1258,29 @@ export function markReviewDraftsPosted(drafts: GitHubReviewDraft[]): void {
   })()
 }
 
-export function markCommentPosted(findingId: number, adoThreadId: number | null): void {
+export function markCommentPosted(findingId: number, threadId: number | null): void {
   getDb()
     .prepare(
       `UPDATE comments SET status = 'posted', posted_at = datetime('now'), ado_thread_id = ?
        WHERE finding_id = ?`
     )
-    .run(adoThreadId, findingId)
+    .run(threadId, findingId)
 }
 
-/** All posted comments for a PR that have an Azure DevOps thread id. */
+/** Posted comments linked to a remote conversation. */
 export function getPostedCommentsForPr(
   prId: number
-): Array<{ findingId: number; adoThreadId: number }> {
+): Array<{ findingId: number; threadId: number }> {
   const db = getDb()
   const rows = db
     .prepare(
-      `SELECT c.finding_id AS findingId, c.ado_thread_id AS adoThreadId
+      `SELECT c.finding_id AS findingId, c.ado_thread_id AS threadId
        FROM comments c
        JOIN findings f ON f.id = c.finding_id
        JOIN reviews r ON r.id = f.review_id
        WHERE r.pr_id = ? AND c.status = 'posted' AND c.ado_thread_id IS NOT NULL`
     )
-    .all(prId) as Array<{ findingId: number; adoThreadId: number }>
+    .all(prId) as Array<{ findingId: number; threadId: number }>
   return rows
 }
 
@@ -1340,7 +1343,7 @@ function mapPostedComment(row: PostedCommentRow): PostedComment {
   return {
     id: row.id,
     prId: row.pr_id,
-    adoThreadId: row.ado_thread_id,
+    threadId: row.ado_thread_id,
     findingPublicId: row.finding_public_id,
     findingTitle: row.finding_title,
     bucket: (row.bucket as FindingBucket | null) ?? null,
@@ -1356,7 +1359,7 @@ function mapPostedComment(row: PostedCommentRow): PostedComment {
 /** Record (or refresh) a comment we posted to Azure DevOps for a PR. */
 export function recordPostedComment(entry: {
   prId: number
-  adoThreadId: number
+  threadId: number
   findingPublicId: string | null
   findingTitle: string | null
   bucket: string | null
@@ -1366,7 +1369,7 @@ export function recordPostedComment(entry: {
     .prepare(
       `INSERT INTO posted_comments
          (pr_id, ado_thread_id, finding_public_id, finding_title, bucket, comment_text, posted_at)
-       VALUES (@prId, @adoThreadId, @findingPublicId, @findingTitle, @bucket, @commentText, datetime('now'))
+       VALUES (@prId, @threadId, @findingPublicId, @findingTitle, @bucket, @commentText, datetime('now'))
        ON CONFLICT(pr_id, ado_thread_id) DO UPDATE SET
          finding_public_id = excluded.finding_public_id,
          finding_title = excluded.finding_title,
@@ -1376,10 +1379,10 @@ export function recordPostedComment(entry: {
     .run(entry)
 }
 
-/** Update the Azure DevOps thread status / conversation for a posted comment. */
+/** Update the remote thread status and replies for a posted comment. */
 export function updatePostedCommentThreadState(
   prId: number,
-  adoThreadId: number,
+  threadId: number,
   threadStatus: string | null,
   replyCount: number,
   replies: Array<{ author: string; text: string; date: string | null }> = []
@@ -1390,7 +1393,7 @@ export function updatePostedCommentThreadState(
        SET thread_status = ?, reply_count = ?, thread_replies = ?, updated_at = datetime('now')
        WHERE pr_id = ? AND ado_thread_id = ?`
     )
-    .run(threadStatus, replyCount, JSON.stringify(replies), prId, adoThreadId)
+    .run(threadStatus, replyCount, JSON.stringify(replies), prId, threadId)
 }
 
 /** All comments posted for a PR, oldest first. */

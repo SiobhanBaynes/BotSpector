@@ -410,7 +410,7 @@ export function FindingCard({
   }
 
   const posted =
-    finding.comment?.status === 'posted' && (github || finding.comment.adoThreadId !== null)
+    finding.comment?.status === 'posted' && (github || finding.comment.threadId !== null)
   const olderLocation = !!finding.filePath && finding.anchorCommit !== currentHeadCommit
   const needsLocation = needsFindingLine(finding, currentHeadCommit)
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
@@ -583,7 +583,7 @@ export function FindingCard({
                   {busy === 'resolve' ? 'Checking…' : 'Check PR resolution'}
                 </button>
                 {posted &&
-                  finding.comment?.adoThreadId != null &&
+                  finding.comment?.threadId != null &&
                   !threadIsTerminal(finding.comment.threadStatus) && (
                     <button
                       className="btn small-btn"
@@ -824,7 +824,7 @@ export function FindingCard({
                     : 'Comment (draft)'}
               </strong>
 
-              {posted && finding.comment.adoThreadId === null ? (
+              {posted && finding.comment.threadId === null ? (
                 <>
                   <div className="muted small">Thread not linked. See Comments on the PR.</div>
                   <div className="reply-text">{finding.comment.draftText}</div>

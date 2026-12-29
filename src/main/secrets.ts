@@ -1,6 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { join } from 'path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { randomUUID } from 'crypto'
 
 /**
  * Encrypted-at-rest secret storage using Electron's safeStorage (OS keychain
@@ -50,7 +51,14 @@ function readStore(): SecretStoreShape {
 }
 
 function writeStore(store: SecretStoreShape): void {
-  writeFileSync(secretsPath(), JSON.stringify(store), { mode: 0o600 })
+  const target = secretsPath()
+  const temporary = `${target}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temporary, JSON.stringify(store), { mode: 0o600, flag: 'wx' })
+    renameSync(temporary, target)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
 }
 
 function setSecret(key: string, value: string | null): void {

@@ -204,7 +204,8 @@ export interface Comment {
   draftText: string
   status: CommentStatus
   postedAt: string | null
-  adoThreadId: number | null
+  /** Azure DevOps thread ID or GitHub root review comment ID. */
+  threadId: number | null
   threadStatus: string | null
   replyCount: number
   replies: CommentReply[]
@@ -249,12 +250,12 @@ export interface ReviewSummary {
   contributedFindings: string[]
 }
 
-// A comment we posted to Azure DevOps, tracked at the PR level so its thread
+// A comment we posted, tracked at the PR level so its thread
 // status and conversation survive re-reviews (which replace reviews/findings).
 export interface PostedComment {
   id: number
   prId: number
-  adoThreadId: number
+  threadId: number
   findingPublicId: string | null
   findingTitle: string | null
   bucket: FindingBucket | null

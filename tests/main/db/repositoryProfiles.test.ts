@@ -50,6 +50,26 @@ describe('repository profile persistence', () => {
     state.database = null
   })
 
+  it('rolls back GitHub profile creation and edits if token storage fails', () => {
+    const input = { ...profile('GitHub', 'web', '', 'original'), provider: 'github' as const }
+    const failWrite = (): never => {
+      throw new Error('Token write failed')
+    }
+    expect(() => saveRepositoryProfile(null, input, failWrite)).toThrow('Token write failed')
+    expect(listRepositoryProfiles()).toEqual([])
+    expect(getActiveRepositoryProfile()).toBeNull()
+    expect(getSetting('activeRepositoryProfileId')).toBe('')
+
+    const saveToken = vi.fn()
+    const saved = saveRepositoryProfile(null, input, saveToken)
+    expect(saveToken).toHaveBeenCalledExactlyOnceWith(saved.id)
+    expect(() =>
+      saveRepositoryProfile(saved.id, { ...input, myIdentity: 'replacement' }, failWrite)
+    ).toThrow('Token write failed')
+    expect(getActiveRepositoryProfile()).toEqual(saved)
+    expect(getSetting('myIdentity')).toBe('original')
+  })
+
   it('normalizes the first profile and projects it into the active settings', () => {
     const saved = saveRepositoryProfile(null, {
       nickname: '  Web  ',
