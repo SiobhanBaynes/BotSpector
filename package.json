@@ -72,6 +72,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "@octokit/rest": "^22.0.1",
     "better-sqlite3": "^13.0.3",
     "diff": "^5.2.0",
     "react-markdown": "^10.1.0",
@@ -105,6 +106,12 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
+    "@electron/rebuild": {
+      "node-gyp": "^13.2.0"
+    },
+    "app-builder-lib": {
+      "tar": "^8.1.12"
+    },
     "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
   }
 }

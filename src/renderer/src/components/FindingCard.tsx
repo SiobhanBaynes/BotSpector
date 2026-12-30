@@ -4,12 +4,20 @@ import type {
   Finding,
   FindingStatus,
   OpenCodeCommitPreview,
-  OpenCodeHandoff,
-  ResolutionAssessment
+  OpenCodeHandoff
 } from '../../../shared/types'
 import { Markdown } from './Markdown'
+import { needsFindingLine, threadIsTerminal } from '../../../shared/types'
 
 interface Props {
+  github: boolean
+  fixVerified: boolean
+  queued: boolean
+  reviewBusy: boolean
+  locating: boolean
+  locationError?: string
+  onToggleReview?: () => void
+  onPickLine: (finding: Finding) => void
   finding: Finding
   model: string
   onChanged: () => Promise<void> | void
@@ -18,7 +26,7 @@ interface Props {
   openCodeHandoff?: OpenCodeHandoff | null
   onOpenCodeChanged?: (handoff: OpenCodeHandoff, transcriptChanged?: boolean) => void
   focusNonce?: number
-  currentHeadCommit?: string
+  currentHeadCommit: string
 }
 
 const REFINEMENTS: Array<{ key: string; label: string; instruction: string }> = [
@@ -72,10 +80,6 @@ function threadStateClass(status: string | null): string {
   }
 }
 
-function threadIsTerminal(status: string | null): boolean {
-  return ['fixed', 'closed', 'wontfix', 'bydesign'].includes((status ?? '').toLowerCase())
-}
-
 // Azure DevOps comment-thread statuses we can set from the app.
 const THREAD_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'active', label: 'Active' },
@@ -87,6 +91,14 @@ const THREAD_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
 ]
 
 export function FindingCard({
+  github,
+  fixVerified,
+  queued,
+  reviewBusy,
+  locating,
+  locationError,
+  onToggleReview,
+  onPickLine,
   finding,
   model,
   onChanged,
@@ -104,7 +116,6 @@ export function FindingCard({
   const [customRefinement, setCustomRefinement] = useState('')
   const [code, setCode] = useState<CodeSnippet | null>(null)
   const [showCode, setShowCode] = useState(false)
-  const [resolution, setResolution] = useState<ResolutionAssessment | null>(null)
   const [openCodeNote, setOpenCodeNote] = useState<string | null>(null)
   const [commitPreview, setCommitPreview] = useState<OpenCodeCommitPreview | null>(null)
   const [commitMessage, setCommitMessage] = useState('')
@@ -192,6 +203,11 @@ export function FindingCard({
     })
   }
 
+  useEffect(() => {
+    setCode(null)
+    setShowCode(false)
+  }, [finding.line, finding.anchorCommit])
+
   async function viewCode(): Promise<void> {
     if (showCode) {
       setShowCode(false)
@@ -254,15 +270,6 @@ export function FindingCard({
     await withBusy('thread-status', async () => {
       const res = await window.api.setThreadStatus(finding.id, status)
       if (!res.ok) throw new Error(res.error)
-      await onChanged()
-    })
-  }
-
-  async function checkResolved(): Promise<void> {
-    await withBusy('resolve', async () => {
-      const res = await window.api.checkFindingResolved(finding.id, model)
-      if (!res.ok) throw new Error(res.error)
-      setResolution(res.data)
       await onChanged()
     })
   }
@@ -381,16 +388,26 @@ export function FindingCard({
       setResolveCommentOpen(false)
       setOpenCodeNote(
         res.data.resolved
-          ? 'Comment posted and Azure DevOps thread resolved'
-          : 'Comment posted; Azure DevOps thread is still open'
+          ? `Comment posted and ${providerName} thread resolved`
+          : `Comment posted; ${providerName} thread is still open`
       )
       if (res.data.warning) setError(res.data.warning)
       await onChanged()
     })
   }
 
-  const posted = finding.comment?.status === 'posted' && finding.comment?.adoThreadId !== null
+  const posted = finding.comment?.status === 'posted'
+  const linked = posted && finding.comment?.threadId != null
+  const open = finding.status === 'open'
+  const olderLocation = !!finding.filePath && finding.anchorCommit !== currentHeadCommit
+  const needsLocation = needsFindingLine(finding, currentHeadCommit)
   const dirty = !!finding.comment && commentText !== finding.comment.draftText
+  const providerName = github ? 'GitHub' : 'Azure DevOps'
+  const statusOptions = github
+    ? THREAD_STATUS_OPTIONS.filter(
+        (option) => option.value === 'active' || option.value === 'fixed'
+      )
+    : THREAD_STATUS_OPTIONS
   const threadStatusValue =
     THREAD_STATUS_OPTIONS.find(
       (o) => o.value.toLowerCase() === (finding.comment?.threadStatus ?? 'active').toLowerCase()
@@ -412,7 +429,7 @@ export function FindingCard({
     : !prAssessmentIsCurrent
       ? 'PR check stale'
       : prAssessment.verdict === 'resolved'
-        ? 'Resolved on PR'
+        ? 'Fix verified'
         : prAssessment.verdict === 'unresolved'
           ? 'Not resolved on PR'
           : 'PR result unclear'
@@ -438,12 +455,16 @@ export function FindingCard({
         {openCodeHandoff && (
           <span className={`opencode-finding-pill ${fixVerdict ?? 'linked'}`}>{fixLabel}</span>
         )}
-        {prAssessment && (
+        {prAssessment && open && (
           <span
             className={`opencode-finding-pill ${prAssessmentIsCurrent ? prAssessment.verdict : 'stale'}`}
           >
             {prLabel}
           </span>
+        )}
+        {posted && <span className="status-pill posted">Posted</span>}
+        {fixVerified && open && !prAssessment && (
+          <span className="status-pill resolved">Fix verified</span>
         )}
         <span className={`status-pill ${finding.status}`}>{finding.status}</span>
         <button className="expander">{expanded ? '▾' : '▸'}</button>
@@ -456,6 +477,33 @@ export function FindingCard({
             <div className="finding-loc mono small">
               {finding.filePath}
               {finding.line ? `:${finding.line}` : ''}
+              {locating ? (
+                <span className="muted" role="status">
+                  {' '}
+                  · Checking the latest diff…
+                </span>
+              ) : (
+                needsLocation && (
+                  <div className="ado-panel-row">
+                    <span className="muted">
+                      {locationError ||
+                        (olderLocation
+                          ? 'No matching line in the latest diff.'
+                          : github
+                            ? 'File-level comment. Choose a line to include it in a review.'
+                            : 'No specific line found.')}
+                    </span>
+                    <button
+                      className="btn small-btn"
+                      disabled={!!busy || reviewBusy || dirty}
+                      title={dirty ? 'Save edits before switching tabs' : undefined}
+                      onClick={() => onPickLine(finding)}
+                    >
+                      Choose in Files
+                    </button>
+                  </div>
+                )
+              )}
             </div>
           )}
 
@@ -519,22 +567,17 @@ export function FindingCard({
                         ? 'Commit and push to PR'
                         : 'Up to date'}
                 </button>
-                <button
-                  className="btn subtle small-btn"
-                  onClick={checkResolved}
-                  disabled={busy !== null}
-                >
-                  {busy === 'resolve' ? 'Checking…' : 'Check PR resolution'}
-                </button>
-                {posted && !threadIsTerminal(finding.comment?.threadStatus ?? null) && (
-                  <button
-                    className="btn small-btn"
-                    onClick={() => void openResolveComment()}
-                    disabled={busy !== null}
-                  >
-                    {busy === 'comment-draft' ? 'Loading comment…' : 'Comment and resolve'}
-                  </button>
-                )}
+                {posted &&
+                  finding.comment?.threadId != null &&
+                  !threadIsTerminal(finding.comment.threadStatus) && (
+                    <button
+                      className="btn small-btn"
+                      onClick={() => void openResolveComment()}
+                      disabled={busy !== null}
+                    >
+                      {busy === 'comment-draft' ? 'Loading comment…' : 'Comment and resolve'}
+                    </button>
+                  )}
                 {openCodeNote && <span className="muted small">{openCodeNote}</span>}
               </div>
 
@@ -645,7 +688,7 @@ export function FindingCard({
                         Comment and resolve {finding.publicId}
                       </strong>
                       <p className="muted small">
-                        This reply will be posted to the existing Azure DevOps thread before it is
+                        This reply will be posted to the existing {providerName} thread before it is
                         marked Resolved.
                       </p>
                     </div>
@@ -711,8 +754,8 @@ export function FindingCard({
                 </div>
               )}
               <div className="muted small opencode-scope-note">
-                This checks only the isolated worktree. PR resolution is checked separately against
-                the source branch.
+                This checks only the isolated worktree. Run a follow-up review to check posted
+                comments against the PR.
               </div>
             </div>
           )}
@@ -736,7 +779,9 @@ export function FindingCard({
           )}
           {showCode && code && !code.isDiff && (
             <div className="muted small">
-              This file is unchanged in the PR — showing current content.
+              {github
+                ? 'Showing file content at the reviewed commit.'
+                : 'This file is unchanged in the PR — showing current content.'}
             </div>
           )}
           {showCode && code && code.targetLine === null && (
@@ -756,15 +801,14 @@ export function FindingCard({
 
           {finding.comment && (
             <div className="comment-draft">
-              <strong>
-                {posted
-                  ? 'Comment (posted to Azure DevOps)'
-                  : finding.comment.status === 'posted'
-                    ? 'Comment (marked posted locally)'
-                    : 'Comment (draft)'}
-              </strong>
+              <strong>{posted ? `Comment (posted to ${providerName})` : 'Comment (draft)'}</strong>
 
-              {posted ? (
+              {posted && finding.comment.threadId === null ? (
+                <>
+                  <div className="muted small">Thread not linked. See Comments on the PR.</div>
+                  <div className="reply-text">{finding.comment.draftText}</div>
+                </>
+              ) : posted ? (
                 <>
                   <div className="thread-state">
                     <span
@@ -780,12 +824,12 @@ export function FindingCard({
                     <span className="spacer" />
                     <select
                       className="mini-status-select"
-                      title="Set the Azure DevOps comment status"
+                      title={`Set the ${providerName} comment status`}
                       value={threadStatusValue}
                       onChange={(e) => void setThreadStatus(e.target.value)}
                       disabled={busy !== null}
                     >
-                      {THREAD_STATUS_OPTIONS.map((o) => (
+                      {statusOptions.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
                         </option>
@@ -819,31 +863,6 @@ export function FindingCard({
                       </div>
                     ))}
                   </div>
-
-                  {finding.comment.replyCount > 0 && !openCodeHandoff && (
-                    <div className="resolution-check">
-                      <button
-                        className="btn subtle small-btn"
-                        onClick={checkResolved}
-                        disabled={busy !== null}
-                        title="Check whether the latest PR source branch resolves this finding"
-                      >
-                        {busy === 'resolve' ? 'Checking…' : 'Check PR resolution'}
-                      </button>
-                      {resolution && (
-                        <div className={`resolution-result ${resolution.verdict}`}>
-                          <span className="resolution-verdict">
-                            {resolution.verdict === 'resolved'
-                              ? '✓ Resolved on PR'
-                              : resolution.verdict === 'unresolved'
-                                ? '✕ Not resolved on PR'
-                                : '? Unclear'}
-                          </span>
-                          <p className="resolution-explanation">{resolution.explanation}</p>
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </>
               ) : (
                 <>
@@ -929,44 +948,76 @@ export function FindingCard({
                 {busy === 'opencode-open' ? 'Opening…' : 'Open in OpenCode'}
               </button>
             )}
-            <button className="btn" onClick={draft} disabled={busy !== null || posted}>
-              {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
-            </button>
-            <button
-              className="btn primary"
-              onClick={post}
-              disabled={busy !== null || !finding.comment || posted || dirty}
-              title={dirty ? 'Save your edits before posting' : undefined}
-            >
-              {busy === 'post' ? '…' : posted ? 'Posted' : 'Post to Azure DevOps'}
-            </button>
+            {open && !posted && (
+              <>
+                <button className="btn" onClick={draft} disabled={busy !== null}>
+                  {busy === 'draft' ? '…' : finding.comment ? 'Re-draft' : 'Draft a comment'}
+                </button>
+                {github && (
+                  <button
+                    className="btn"
+                    onClick={onToggleReview}
+                    disabled={busy !== null || reviewBusy || !onToggleReview || (dirty && !queued)}
+                    title={
+                      queued
+                        ? 'Remove this draft without deleting it'
+                        : olderLocation
+                          ? 'This comment needs a line in the latest diff'
+                          : !finding.filePath || !finding.line
+                            ? 'Reviews require a changed file and line'
+                            : !onToggleReview || dirty
+                              ? 'Save an inline draft on an open finding first'
+                              : 'Queue this draft locally without posting it'
+                    }
+                  >
+                    {queued ? 'Remove from review' : 'Add to review'}
+                  </button>
+                )}
+                <button
+                  className="btn primary"
+                  onClick={post}
+                  disabled={
+                    busy !== null ||
+                    !finding.comment ||
+                    locating ||
+                    dirty ||
+                    (github && (!finding.filePath || olderLocation || queued || reviewBusy))
+                  }
+                  title={
+                    github && olderLocation
+                      ? 'This comment needs a line in the latest diff'
+                      : github && queued
+                        ? 'Remove from review before posting separately'
+                        : dirty
+                          ? 'Save your edits before posting'
+                          : github && !finding.filePath
+                            ? 'Inline comments require a changed file'
+                            : undefined
+                  }
+                >
+                  {busy === 'post' ? '…' : github ? 'Post now' : `Post to ${providerName}`}
+                </button>
+              </>
+            )}
             <span className="spacer" />
-            <button
-              className={finding.status === 'accepted' ? 'btn subtle active-accept' : 'btn subtle'}
-              onClick={() => setStatus('accepted')}
-              disabled={busy !== null}
-              title="Mark as accepted"
-            >
-              ✓ Accept
-            </button>
-            <button
-              className={
-                finding.status === 'dismissed' ? 'btn subtle active-dismiss' : 'btn subtle'
-              }
-              onClick={() => setStatus('dismissed')}
-              disabled={busy !== null}
-              title="Dismiss this finding"
-            >
-              ✕ Dismiss
-            </button>
-            <button
-              className="btn subtle"
-              onClick={() => setStatus('open')}
-              disabled={busy !== null || finding.status === 'open'}
-              title="Reset to open"
-            >
-              ↺ Reset
-            </button>
+            {!linked && (
+              <button
+                className="btn subtle"
+                disabled={busy !== null || reviewBusy}
+                onClick={() => setStatus(open ? 'resolved' : 'open')}
+              >
+                {open ? 'Resolve' : 'Reopen'}
+              </button>
+            )}
+            {open && !posted && (
+              <button
+                className="btn subtle"
+                disabled={busy !== null || reviewBusy}
+                onClick={() => setStatus('dismissed')}
+              >
+                Dismiss
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -4,7 +4,7 @@ export type FindingBucket = 'Blocking' | 'High' | 'Medium' | 'Low' | 'Nit'
 
 export const FINDING_BUCKETS: FindingBucket[] = ['Blocking', 'High', 'Medium', 'Low', 'Nit']
 
-export type FindingStatus = 'open' | 'accepted' | 'dismissed' | 'posted'
+export type FindingStatus = 'open' | 'resolved' | 'dismissed'
 
 export type CommentStatus = 'draft' | 'posted'
 
@@ -18,8 +18,10 @@ export type ReviewStatus =
   | 'error'
 
 export type ReviewDepth = 'quick' | 'intensive'
+export type ReviewScope = 'full' | 'follow-up'
 
 export interface RepositoryProfile {
+  provider: 'azure' | 'github'
   id: string
   nickname: string
   adoOrg: string
@@ -31,9 +33,11 @@ export interface RepositoryProfile {
 
 export interface RepositoryProfileSummary extends RepositoryProfile {
   hasAdoPat: boolean
+  hasGitHubPat: boolean
 }
 
 export interface RepositoryProfileInput {
+  provider?: RepositoryProfile['provider']
   nickname: string
   adoOrg: string
   adoProject: string
@@ -56,7 +60,61 @@ export interface Settings {
   copilotConnected: boolean
 }
 
+export type GitHubReviewEvent = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'
+
+export interface GitHubReviewDraft {
+  findingId: number
+  path: string
+  line: number
+  body: string
+}
+
+export interface PendingGitHubReview {
+  id: string
+  reviewId: number
+  commit: string | null
+  body: string
+  comments: {
+    id: string
+    path: string
+    line: number | null
+    body: string
+    outdated: boolean
+    reply: boolean
+  }[]
+}
+
+// An interrupted submission may already have staged some of the selected drafts.
+export function unstagedDrafts<T extends Pick<GitHubReviewDraft, 'path' | 'line' | 'body'>>(
+  drafts: T[],
+  pending: PendingGitHubReview
+): T[] {
+  const available = pending.comments.filter((c) => !c.outdated && !c.reply)
+  return drafts.filter((d) => {
+    const index = available.findIndex(
+      (c) => c.path === d.path && c.line === d.line && c.body.trim() === d.body.trim()
+    )
+    if (index < 0) return true
+    available.splice(index, 1)
+    return false
+  })
+}
+
+export interface GitHubReviewResult {
+  url: string
+  warning: string | null
+}
+
+export type GitHubPrAction = 'draft' | 'ready' | 'close' | 'reopen'
+
+export interface GitHubReviewers {
+  unavailable?: boolean
+  requested: string[]
+  decisions: { login: string; state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' }[]
+}
+
 export interface PullRequest {
+  githubReviewers?: GitHubReviewers
   id: number
   adoPrId: number
   repo: string
@@ -104,6 +162,8 @@ export interface PrAdoDetails {
 export interface Finding {
   id: number
   reviewId: number
+  anchorCommit?: string | null
+  reviewQueued?: boolean
   publicId: string
   bucket: FindingBucket
   title: string
@@ -115,6 +175,21 @@ export interface Finding {
   comment: Comment | null
   model: string
   contributors: string[]
+}
+
+export function needsFindingLine(finding: Finding, head: string): boolean {
+  return (
+    !!finding.filePath &&
+    (!finding.line || finding.anchorCommit !== head) &&
+    finding.status === 'open' &&
+    finding.comment?.status !== 'posted'
+  )
+}
+
+export interface FindingLocation {
+  id: number
+  line: number | null
+  error?: string
 }
 
 export interface CommentReply {
@@ -129,7 +204,8 @@ export interface Comment {
   draftText: string
   status: CommentStatus
   postedAt: string | null
-  adoThreadId: number | null
+  /** Azure DevOps thread ID or GitHub root review comment ID. */
+  threadId: number | null
   threadStatus: string | null
   replyCount: number
   replies: CommentReply[]
@@ -157,6 +233,8 @@ export interface ReviewSkillSnapshot {
 }
 
 export interface ReviewRunSettings {
+  followUp?: FollowUpSummary
+  authorReplyDates?: Record<string, (string | null)[]>
   depth: ReviewDepth
   models: string[]
   skills: ReviewSkillSnapshot[]
@@ -174,12 +252,74 @@ export interface ReviewSummary {
   contributedFindings: string[]
 }
 
-// A comment we posted to Azure DevOps, tracked at the PR level so its thread
+export function outstandingFindings(findings: Finding[]) {
+  return findings.filter(
+    (finding): finding is Finding & { comment: Comment & { threadId: number } } =>
+      finding.status === 'open' &&
+      finding.comment?.status === 'posted' &&
+      finding.comment.threadId != null &&
+      !threadIsTerminal(finding.comment.threadStatus)
+  )
+}
+
+// Capture what the model actually saw, not when it finished. Replies can arrive
+// during a review, and providers can give several replies the same timestamp.
+export function authorReplyDates(
+  author: string,
+  threads: Pick<PostedComment, 'threadId' | 'replies'>[]
+): Record<string, (string | null)[]> {
+  const dates: Record<string, (string | null)[]> = {}
+  const name = author.trim().toLowerCase()
+  if (!name || name === 'unknown') return dates
+  for (const { threadId, replies } of threads) {
+    for (const reply of replies) {
+      if (reply.author.trim().toLowerCase() === name) {
+        ;(dates[threadId] ??= []).push(reply.date)
+      }
+    }
+  }
+  return dates
+}
+
+export function defaultReviewScope(
+  pr: Pick<PullRequest, 'headCommit' | 'author'> | null,
+  lastRun: ReviewSummary | undefined,
+  findings: Finding[],
+  myIdentity: string
+): ReviewScope {
+  if (!lastRun?.reviewedCommit || !pr?.headCommit) return 'full'
+  if (lastRun.reviewedCommit !== pr.headCommit) return 'follow-up'
+  if (pr.author.trim().toLowerCase() === myIdentity.trim().toLowerCase()) return 'full'
+  const current = authorReplyDates(
+    pr.author,
+    outstandingFindings(findings).map((f) => f.comment)
+  )
+  const reviewed = lastRun.settings?.authorReplyDates
+  for (const [id, dates] of Object.entries(current)) {
+    if (!reviewed) {
+      // Older runs only recorded SQLite's UTC completion time.
+      const completed = Date.parse(
+        lastRun.createdAt.replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)$/, '$1T$2Z')
+      )
+      if (dates.some((date) => !date || Date.parse(date) > completed)) return 'follow-up'
+      continue
+    }
+    const seen = [...(reviewed[id] ?? [])]
+    for (const date of dates) {
+      const index = seen.indexOf(date)
+      if (index < 0) return 'follow-up'
+      seen.splice(index, 1)
+    }
+  }
+  return 'full'
+}
+
+// A comment we posted, tracked at the PR level so its thread
 // status and conversation survive re-reviews (which replace reviews/findings).
 export interface PostedComment {
   id: number
   prId: number
-  adoThreadId: number
+  threadId: number
   findingPublicId: string | null
   findingTitle: string | null
   bucket: FindingBucket | null
@@ -201,6 +341,27 @@ export interface CopilotModel {
 export interface ResolutionAssessment {
   verdict: 'resolved' | 'unresolved' | 'unclear'
   explanation: string
+}
+
+export interface FollowUpSummary {
+  base: string
+  checks: (ResolutionAssessment & { publicId: string; title: string; threadId?: number })[]
+}
+
+export function verifiedFixes(run: ReviewSummary, findings: Finding[]): Finding[] {
+  const checks = run.settings?.followUp?.checks ?? []
+  return outstandingFindings(findings).filter(({ publicId, comment }) =>
+    checks.some(
+      (check) =>
+        check.publicId === publicId &&
+        check.verdict === 'resolved' &&
+        (check.threadId == null || check.threadId === comment.threadId)
+    )
+  )
+}
+
+export function threadIsTerminal(status: string | null): boolean {
+  return ['fixed', 'closed', 'wontfix', 'bydesign'].includes((status ?? '').toLowerCase())
 }
 
 export interface FindingThreadResolutionResult {
@@ -302,21 +463,28 @@ export interface SkillInstructions {
 }
 
 // A comment (by any author, incl. human reviewers) on an Azure DevOps PR thread.
-export interface AdoComment {
+export interface PrComment {
   author: string
   content: string
   date: string | null
 }
 
-// A comment thread on the Azure DevOps PR — including ones raised by other
-// people, not just those BotSpector posted. Anchored to a file/line when the
-// reviewer commented on code.
-export interface AdoCommentThread {
-  id: number
+// Azure uses numeric thread IDs. GitHub has separate ID spaces for PR comments,
+// review summaries and inline review comments.
+export type PrThreadId = number | `inline:${number}` | `general:${number}` | `review:${number}`
+
+export interface PrCommentThread {
+  id: PrThreadId
+  githubReview?: {
+    state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+    threadIds: PrThreadId[]
+  }
+  outdated?: boolean
+  leftSide?: boolean
   status: string | null
   filePath: string | null
   line: number | null
-  comments: AdoComment[]
+  comments: PrComment[]
 }
 
 export interface DiffLine {
@@ -357,10 +525,15 @@ export interface CodeSnippet {
 export interface ChangedFile {
   path: string
   changeType: string
+  previousPath?: string
+  diff?: FileDiff
 }
 
 export interface FileDiff {
   path: string
+  /** GitHub anchors comments on removed files to the base version. */
+  leftSide?: boolean
+  unavailable?: string
   lines: DiffLine[]
   added: number
   removed: number

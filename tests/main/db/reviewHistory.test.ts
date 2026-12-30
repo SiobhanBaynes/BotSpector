@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReviewRunSettings } from '../../../src/shared/types'
+import { authorReplyDates, defaultReviewScope } from '../../../src/shared/types'
 import { runMigrations } from '../../../src/main/db/migrations'
 
 const state = vi.hoisted(() => ({ database: null as Database.Database | null }))
@@ -15,6 +16,20 @@ vi.mock('../../../src/main/db/db', () => ({
 import {
   applyContributions,
   createReview,
+  findingSourceCommit,
+  markCommentPosted,
+  markReviewDraftsPosted,
+  updateCommentThreadState,
+  getPullRequest,
+  recomputeReviewStatus,
+  recomputeAllReviewStatuses,
+  setFindingLine,
+  setFindingStatus,
+  setReviewQueued,
+  validateReviewDrafts,
+  upsertComment,
+  setReviewStatus,
+  updatePullRequestHeadCommit,
   getReviewForPr,
   listReviewSummaries,
   type NewFinding
@@ -76,6 +91,175 @@ describe('review history persistence', () => {
     state.database = null
   })
 
+  it('keeps a verified fix open until its conversation closes, and follows reopening', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001')], '', 'head')
+    const { id } = getReviewForPr(prId)!.findings[0]
+    expect(recomputeReviewStatus(prId)).toBe('review_pending')
+    upsertComment(id, 'Please check this')
+    markCommentPosted(id, 123)
+    expect(recomputeReviewStatus(prId)).toBe('in_progress')
+    expect(() => setFindingStatus(id, 'dismissed')).toThrow('already posted')
+    expect(() => setFindingStatus(id, 'resolved')).toThrow('already posted')
+    createReview(prId, 'model', [], '', 'head', {
+      settings: settings({
+        followUp: {
+          base: 'old',
+          checks: [
+            {
+              publicId: 'F-001',
+              threadId: 123,
+              title: 'Issue',
+              verdict: 'resolved',
+              explanation: 'Fixed'
+            }
+          ]
+        }
+      }),
+      contributedFindings: []
+    })
+    recomputeAllReviewStatuses()
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      status: 'open',
+      comment: { status: 'posted' }
+    })
+    expect(getPullRequest(prId)?.reviewStatus).toBe('in_progress')
+    updatePullRequestHeadCommit(prId, 'newer')
+    updateCommentThreadState(id, 'fixed', 0)
+    expect(getReviewForPr(prId)?.findings[0].status).toBe('resolved')
+    expect(getPullRequest(prId)).toMatchObject({ reviewStatus: 'reviewed', reviewedCommit: 'head' })
+    updateCommentThreadState(id, 'active', 1)
+    expect(getReviewForPr(prId)?.findings[0].status).toBe('open')
+    expect(getPullRequest(prId)?.reviewStatus).toBe('in_progress')
+  })
+
+  it('unqueues resolved drafts and allows them to be reopened', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001')], '', 'head')
+    const { id } = getReviewForPr(prId)!.findings[0]
+    upsertComment(id, 'Draft')
+    setReviewQueued(prId, [id], true)
+    setFindingStatus(id, 'resolved')
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      status: 'resolved',
+      reviewQueued: false
+    })
+    expect(() => setReviewQueued(prId, [id], true)).toThrow('changed')
+    setFindingStatus(id, 'open')
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      status: 'open',
+      comment: { draftText: 'Draft' }
+    })
+  })
+
+  it('checks the confirmed drafts and preserves only submitted comments before thread lookup', () => {
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '', 'head')
+    const [first, second] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'First')
+    upsertComment(second.id, 'Second')
+    const draft = { findingId: first.id, path: 'src/example.ts', line: 12, body: 'First' }
+    expect(() => validateReviewDrafts(prId, 'head', [draft, draft])).toThrow('changed')
+    expect(() => validateReviewDrafts(prId, 'head', [{ ...draft, body: 'Edited' }])).toThrow(
+      'changed'
+    )
+    expect(() => validateReviewDrafts(prId + 1, 'head', [draft])).toThrow('changed')
+    expect(() => validateReviewDrafts(prId, 'new', [draft])).toThrow('older commit')
+    expect(validateReviewDrafts(prId, 'head', [draft])).toHaveLength(1)
+    markReviewDraftsPosted([draft])
+    expect(() => validateReviewDrafts(prId, 'head', [draft])).toThrow('changed')
+    expect(getReviewForPr(prId)?.findings.map((f) => f.comment?.status)).toEqual([
+      'posted',
+      'draft'
+    ])
+  })
+
+  it('keeps queued drafts across a new head and re-review until removed, dismissed or posted', () => {
+    updatePullRequestHeadCommit(prId, 'first')
+    createReview(prId, 'model', [finding('F-001'), finding('F-002'), finding('F-003')], '', 'first')
+    const ids = getReviewForPr(prId)!.findings.map((f) => f.id)
+    for (const id of ids) upsertComment(id, `Draft ${id}`)
+    setReviewQueued(prId, ids, true)
+    updatePullRequestHeadCommit(prId, 'next')
+    createReview(prId, 'model', [], '', 'next')
+    const saved = getReviewForPr(prId)!.findings
+    expect(saved.map((f) => f.reviewQueued)).toEqual([true, true, true])
+    expect(saved[0].comment?.draftText).toBe(`Draft ${ids[0]}`)
+    setReviewQueued(prId, [ids[0]], false)
+    setFindingStatus(ids[1], 'dismissed')
+    setFindingLine(ids[2], 'next', 15)
+    markReviewDraftsPosted([
+      { findingId: ids[2], path: 'src/example.ts', line: 15, body: `Draft ${ids[2]}` }
+    ])
+    expect(getReviewForPr(prId)!.findings.map((f) => f.reviewQueued)).toEqual([false, false, false])
+  })
+
+  it('rejects invalid queue changes without partly selecting the drafts', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '', 'head')
+    const ids = getReviewForPr(prId)!.findings.map((f) => f.id)
+    upsertComment(ids[0], 'Saved')
+    expect(() => setReviewQueued(prId, ids, true)).toThrow('changed')
+    expect(() => setReviewQueued(prId + 1, [ids[0]], true)).toThrow('changed')
+    expect(getReviewForPr(prId)!.findings[0].reviewQueued).toBe(false)
+  })
+
+  it('anchors only missing lines at the current commit and preserves the saved draft', () => {
+    updatePullRequestHeadCommit(prId, 'head')
+    createReview(
+      prId,
+      'model',
+      ['F-001', 'F-002', 'F-003'].map((id) => ({ ...finding(id), line: null })),
+      '',
+      'head'
+    )
+    const [first, second, third] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'Keep this')
+    setFindingLine(first.id, 'head', 17)
+    expect(getReviewForPr(prId)?.findings[0]).toMatchObject({
+      line: 17,
+      comment: { draftText: 'Keep this' }
+    })
+    expect(() => setFindingLine(first.id, 'head', 18)).toThrow('changed')
+    upsertComment(second.id, 'Already posted')
+    markCommentPosted(second.id, 123)
+    expect(() => setFindingLine(second.id, 'head', 17)).toThrow('changed')
+    updatePullRequestHeadCommit(prId, 'new')
+    expect(() => setFindingLine(third.id, 'head', 17)).toThrow('changed')
+  })
+
+  it.each([null, 12])(
+    'relocates a retained draft from line %s after another model reviews a newer commit',
+    (oldLine) => {
+      createReview(prId, 'first', [{ ...finding('F-001'), line: oldLine }], '', 'old')
+      const { id } = getReviewForPr(prId)!.findings[0]
+      upsertComment(id, 'Keep my draft')
+      updatePullRequestHeadCommit(prId, 'latest')
+      createReview(prId, 'second', [], '', 'latest')
+      expect(getReviewForPr(prId)?.findings[0].anchorCommit).toBe('old')
+      setFindingLine(id, 'latest', 42)
+      expect(findingSourceCommit(id)).toBe('old')
+      const drafts = [{ findingId: id, path: 'src/example.ts', line: 42, body: 'Keep my draft' }]
+      expect(validateReviewDrafts(prId, 'latest', drafts)).toMatchObject([
+        { anchorCommit: 'latest', line: 42, comment: { status: 'draft' } }
+      ])
+      markCommentPosted(id, 77)
+      updatePullRequestHeadCommit(prId, 'next')
+      expect(() => setFindingLine(id, 'next', 50)).toThrow('changed')
+    }
+  )
+
+  it('keeps the original finding anchor when signing off or reviewing a newer commit', () => {
+    createReview(prId, 'model', [finding('F-001')], '', 'first')
+    const id = getReviewForPr(prId)!.findings[0].id
+    updatePullRequestHeadCommit(prId, 'second')
+    setReviewStatus(prId, 'reviewed')
+    expect(findingSourceCommit(id)).toBe('first')
+    upsertComment(id, 'Please check this change')
+    markCommentPosted(id, 77)
+    createReview(prId, 'model', [], '', 'second')
+    expect(findingSourceCommit(id)).toBe('first')
+  })
+
   it('stores the exact settings and findings for a completed pass', () => {
     const snapshot = settings({
       depth: 'intensive',
@@ -109,6 +293,88 @@ describe('review history persistence', () => {
         contributedFindings: ['F-099']
       })
     ])
+  })
+
+  it('retains drafts, triage and original anchors when the same model follows up', () => {
+    createReview(prId, 'model', [finding('F-001'), finding('F-002')], '{}', 'first', {
+      settings: settings(),
+      contributedFindings: []
+    })
+    const [first, second] = getReviewForPr(prId)!.findings
+    upsertComment(first.id, 'Unposted draft')
+    setFindingStatus(second.id, 'dismissed')
+    updatePullRequestHeadCommit(prId, 'second')
+    setReviewStatus(prId, 'reviewed')
+    const followUp = {
+      base: 'first',
+      checks: [
+        { publicId: 'F-003', title: 'Check', verdict: 'resolved' as const, explanation: 'Fixed' }
+      ]
+    }
+    createReview(prId, 'model', [finding('F-001', 'New issue')], '{}', 'second', {
+      settings: settings({ followUp }),
+      contributedFindings: []
+    })
+    expect(getReviewForPr(prId)?.findings).toMatchObject([
+      { id: first.id, anchorCommit: 'first', comment: { draftText: 'Unposted draft' } },
+      { id: second.id, status: 'dismissed' },
+      { publicId: 'F-003', title: 'New issue', anchorCommit: 'second' }
+    ])
+    expect(listReviewSummaries(prId)).toMatchObject([
+      { settings: { followUp }, createdFindings: ['F-003'] },
+      { reviewedCommit: 'first' }
+    ])
+  })
+
+  it('defaults to a follow-up once per new author reply, even on the same commit', () => {
+    const pr = { author: 'PR Author', headCommit: 'head' }
+    createReview(prId, 'model', [finding('F-001')], '', 'head', {
+      settings: settings({ authorReplyDates: {} }),
+      contributedFindings: []
+    })
+    const { id } = getReviewForPr(prId)!.findings[0]
+    upsertComment(id, 'Question')
+    markCommentPosted(id, 42)
+    const scope = (me = 'Reviewer') =>
+      defaultReviewScope(pr, listReviewSummaries(prId)[0], getReviewForPr(prId)!.findings, me)
+    const reply = { author: 'pr author', date: '2026-12-29T12:00:00Z', text: 'Fixed' }
+    updateCommentThreadState(id, 'active', 1, [{ ...reply, author: 'Reviewer' }])
+    expect(scope()).toBe('full')
+    updateCommentThreadState(id, 'active', 1, [reply])
+    expect(scope()).toBe('follow-up')
+    expect(scope('PR Author')).toBe('full')
+    const seen = authorReplyDates(pr.author, [{ threadId: 42, replies: [reply] }])
+    createReview(prId, 'model', [], '', 'head', {
+      settings: settings({ authorReplyDates: seen, followUp: { base: 'head', checks: [] } }),
+      contributedFindings: []
+    })
+    expect(scope()).toBe('full')
+    updateCommentThreadState(id, 'active', 2, [reply, { ...reply, text: 'Also added a test' }])
+    expect(scope()).toBe('follow-up')
+    updateCommentThreadState(id, 'fixed', 2, [reply, reply])
+    expect(scope()).toBe('full')
+    pr.headCommit = 'new'
+    expect(scope()).toBe('follow-up')
+  })
+
+  it('compares replies against UTC review time for runs saved before reply tracking', () => {
+    const pr = { author: 'Author', headCommit: 'head' }
+    createReview(prId, 'model', [finding('F-001')], '', 'head', {
+      settings: settings(),
+      contributedFindings: []
+    })
+    const { id } = getReviewForPr(prId)!.findings[0]
+    upsertComment(id, 'Question')
+    markCommentPosted(id, 42)
+    updateCommentThreadState(id, 'active', 1, [
+      { author: 'Author', date: '2026-12-29T13:00:00+01:00', text: 'Answer' }
+    ])
+    const findings = getReviewForPr(prId)!.findings
+    const [run] = listReviewSummaries(prId)
+    const scope = (createdAt: string) =>
+      defaultReviewScope(pr, { ...run, createdAt }, findings, 'Reviewer')
+    expect(scope('2026-12-29 11:59:59')).toBe('follow-up')
+    expect(scope('2026-12-29 12:00:01')).toBe('full')
   })
 
   it('keeps reruns of the same model as separate history entries', () => {

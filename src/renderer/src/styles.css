@@ -396,6 +396,28 @@ h1 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 12px;
 }
+.settings .repository-profile-editor-fields select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.settings .github-include-organizations {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.github-include-organizations input {
+  width: auto;
+  margin: 0;
+}
+.github-repository-picker {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+}
 .repository-profile-editor-fields .repository-pat-field {
   grid-column: 1 / -1;
 }
@@ -432,7 +454,8 @@ h1 {
 .integration-actions {
   gap: 8px;
 }
-.repository-detect-identity {
+.repository-detect-identity,
+.github-repository-picker .btn {
   align-self: end;
   justify-self: start;
   margin-bottom: 12px;
@@ -606,6 +629,22 @@ a {
   gap: 10px;
   flex-wrap: wrap;
 }
+.github-review-drafts {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.github-review-drafts label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.github-review-drafts span {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .ado-status-badge {
   padding: 2px 10px;
   border-radius: 10px;
@@ -647,11 +686,6 @@ a {
 .ado-tag.draft {
   color: var(--medium);
   border-color: var(--medium);
-}
-.row-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
 }
 /* compact status dropdown attached to the review badge */
 .review-cell {
@@ -865,8 +899,12 @@ a {
 .queue-table .col-review {
   width: 190px;
 }
-.queue-table .col-actions {
-  width: 88px;
+.queue-table tbody tr {
+  cursor: pointer;
+}
+.queue-table tbody tr:hover,
+.queue-table tbody tr:focus-within {
+  background: var(--panel-2);
 }
 /* When the window is too narrow, prioritise the title: collapse the branch
    first, then the Azure DevOps comment-count column, so the title keeps room. */
@@ -939,8 +977,31 @@ a {
   background: rgba(63, 185, 80, 0.2);
   color: #3fb950;
 }
-.resolution-check {
-  margin-top: 8px;
+.follow-up-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.queue-title,
+.follow-up-heading {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.follow-up-heading {
+  flex: 1;
+}
+.queue-title,
+.follow-up-heading:enabled {
+  cursor: pointer;
+}
+.queue-title:hover,
+.follow-up-heading:enabled:hover {
+  text-decoration: underline;
 }
 .resolution-result {
   margin-top: 8px;
@@ -1473,14 +1534,6 @@ a {
   opacity: 0.7;
   font-variant-numeric: tabular-nums;
 }
-.btn.active-accept {
-  border-color: var(--ok);
-  color: var(--ok);
-}
-.btn.active-dismiss {
-  border-color: var(--err);
-  color: var(--err);
-}
 .pr-summary {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1605,7 +1658,7 @@ a {
   background: var(--panel-2);
   text-transform: capitalize;
 }
-.status-pill.accepted {
+.status-pill.resolved {
   color: var(--ok);
 }
 .status-pill.dismissed {
@@ -1810,6 +1863,14 @@ a {
   color: var(--muted);
   user-select: none;
 }
+.code-line .pick-line {
+  font: inherit;
+  background: var(--panel);
+  color: var(--accent);
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
 .code-line .sign {
   flex: 0 0 auto;
   width: 16px;
@@ -1985,6 +2046,23 @@ a {
   flex-direction: column;
   gap: 12px;
 }
+.github-review-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.github-review-group > summary {
+  cursor: pointer;
+}
+.github-review-group > .ado-thread {
+  margin-top: 10px;
+}
+.review-decision.APPROVED {
+  color: var(--ok);
+}
+.review-decision.CHANGES_REQUESTED {
+  color: var(--err);
+}
 .ado-thread {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -2073,6 +2151,8 @@ a {
   background: transparent;
 }
 .panel-review-menu {
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
   position: absolute;
   top: calc(100% + 6px);
   right: 0;

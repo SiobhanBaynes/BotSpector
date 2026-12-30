@@ -1,10 +1,13 @@
 import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'async_hooks'
 import { getDb } from './db'
+import { z } from 'zod'
+import { threadIsTerminal } from '../../shared/types'
 import type {
   ChatMessage,
   Comment,
   Finding,
+  GitHubReviewDraft,
   FindingBucket,
   FindingStatus,
   OpenCodeChangedFile,
@@ -57,6 +60,7 @@ export function setSetting(key: string, value: string): void {
 }
 
 interface RepositoryProfileRow {
+  provider: RepositoryProfile['provider']
   id: string
   nickname: string
   ado_org: string
@@ -68,6 +72,7 @@ interface RepositoryProfileRow {
 
 function mapRepositoryProfile(row: RepositoryProfileRow): RepositoryProfile {
   return {
+    provider: row.provider,
     id: row.id,
     nickname: row.nickname,
     adoOrg: row.ado_org,
@@ -79,15 +84,22 @@ function mapRepositoryProfile(row: RepositoryProfileRow): RepositoryProfile {
 }
 
 function normalizeRepositoryProfile(input: RepositoryProfileInput): RepositoryProfileInput {
+  const provider = input.provider ?? 'azure'
   const normalized = {
+    provider,
     nickname: input.nickname.trim(),
     adoOrg: input.adoOrg.trim(),
-    adoProject: input.adoProject.trim(),
+    // GitHub profiles use owner/repo without an Azure project.
+    adoProject: provider === 'github' ? '' : input.adoProject.trim(),
     adoRepo: input.adoRepo.trim(),
     myIdentity: input.myIdentity.trim(),
     localCheckoutPath: input.localCheckoutPath?.trim() ?? ''
   }
   if (!normalized.nickname) throw new Error('Repository nickname is required.')
+  if (provider === 'github') {
+    if (!normalized.adoOrg || !normalized.adoRepo) throw new Error('Select a GitHub repository.')
+    return normalized
+  }
   if (!normalized.adoOrg) throw new Error('Azure DevOps organization is required.')
   if (!normalized.adoProject) throw new Error('Azure DevOps project is required.')
   if (!normalized.adoRepo) throw new Error('Azure DevOps repository is required.')
@@ -98,7 +110,7 @@ function profileFromDb(profileId: string, includeArchived = false): RepositoryPr
   const archivedClause = includeArchived ? '' : 'AND archived_at IS NULL'
   const row = getDb()
     .prepare(
-      `SELECT id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
+      `SELECT id, nickname, provider, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
        FROM repository_profiles
        WHERE id = ? ${archivedClause}`
     )
@@ -124,7 +136,7 @@ function projectActiveProfile(profile: RepositoryProfile | null): void {
 export function listRepositoryProfiles(): RepositoryProfile[] {
   const rows = getDb()
     .prepare(
-      `SELECT id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
+      `SELECT id, nickname, provider, ado_org, ado_project, ado_repo, my_identity, local_checkout_path
        FROM repository_profiles
        WHERE archived_at IS NULL
        ORDER BY nickname COLLATE NOCASE, id`
@@ -176,7 +188,8 @@ export function withFindingProfile<T>(findingId: number, operation: () => Promis
 
 export function saveRepositoryProfile(
   profileId: string | null,
-  input: RepositoryProfileInput
+  input: RepositoryProfileInput,
+  saveToken?: (profileId: string) => void
 ): RepositoryProfile {
   const normalized = normalizeRepositoryProfile(input)
   const db = getDb()
@@ -184,16 +197,21 @@ export function saveRepositoryProfile(
   return db.transaction(() => {
     const current = profileId ? profileFromDb(profileId) : null
     if (profileId && !current) throw new Error('Repository profile not found.')
+    if (current && current.provider !== normalized.provider) {
+      throw new Error('Add a new profile to change repository provider.')
+    }
 
     const sourceOwner = db
       .prepare(
         `SELECT id, archived_at
          FROM repository_profiles
-         WHERE ado_org = ? AND ado_project = ? AND ado_repo = ?`
+         WHERE provider = ? AND ado_org = ? AND ado_project = ? AND ado_repo = ?`
       )
-      .get(normalized.adoOrg, normalized.adoProject, normalized.adoRepo) as
+      .get(normalized.provider, normalized.adoOrg, normalized.adoProject, normalized.adoRepo) as
       { id: string; archived_at: string | null } | undefined
     if (sourceOwner && sourceOwner.id !== profileId && sourceOwner.archived_at === null) {
+      if (normalized.provider === 'github')
+        throw new Error('That GitHub repository already has a profile.')
       throw new Error('That Azure DevOps repository already has a profile.')
     }
 
@@ -253,8 +271,8 @@ export function saveRepositoryProfile(
     } else {
       db.prepare(
         `INSERT INTO repository_profiles
-           (id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+           (id, nickname, ado_org, ado_project, ado_repo, my_identity, local_checkout_path, provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         targetId,
         normalized.nickname,
@@ -262,7 +280,8 @@ export function saveRepositoryProfile(
         normalized.adoProject,
         normalized.adoRepo,
         normalized.myIdentity,
-        normalized.localCheckoutPath
+        normalized.localCheckoutPath,
+        normalized.provider
       )
     }
 
@@ -271,6 +290,8 @@ export function saveRepositoryProfile(
     if (!getActiveRepositoryProfile() || getSetting('activeRepositoryProfileId') === saved.id) {
       projectActiveProfile(saved)
     }
+    // Use the final ID (including restored profiles) before committing the SQLite changes.
+    saveToken?.(saved.id)
     return saved
   })()
 }
@@ -374,7 +395,7 @@ export function upsertPullRequest(
     .prepare(
       `INSERT INTO pull_requests
          (ado_pr_id, repo, title, description, author, status, url, source_branch, target_branch, head_commit, is_draft, approvals, reviewer_count, updated_at, active)
-       VALUES (@adoPrId, @repo, @title, @description, @author, @status, @url, @sourceBranch, @targetBranch, @headCommit, @isDraft, @approvals, @reviewerCount, @updatedAt, 1)
+       VALUES (@adoPrId, @repo, @title, @description, @author, @status, @url, @sourceBranch, @targetBranch, @headCommit, @isDraft, @approvals, @reviewerCount, @updatedAt, @active)
        ON CONFLICT(ado_pr_id, repo) DO UPDATE SET
          title = excluded.title,
          description = CASE WHEN excluded.description != '' THEN excluded.description ELSE pull_requests.description END,
@@ -388,14 +409,12 @@ export function upsertPullRequest(
          approvals = excluded.approvals,
          reviewer_count = excluded.reviewer_count,
          updated_at = excluded.updated_at,
-         active = 1`
+         active = excluded.active RETURNING id`
     )
-    .run({ ...pr, isDraft: pr.isDraft ? 1 : 0 })
-  if (result.lastInsertRowid) return Number(result.lastInsertRowid)
-  const row = db
-    .prepare('SELECT id FROM pull_requests WHERE ado_pr_id = ? AND repo = ?')
-    .get(pr.adoPrId, pr.repo) as { id: number }
-  return row.id
+    .get({ ...pr, isDraft: pr.isDraft ? 1 : 0, active: pr.status === 'closed' ? 0 : 1 }) as {
+    id: number
+  }
+  return result.id
 }
 
 /** Update the cached Azure DevOps comment-thread count for a PR. */
@@ -502,6 +521,20 @@ export function captureReviewedCommit(prId: number): void {
     .run({ prId })
 }
 
+// Posting starts the review but does not close the finding.
+const derivedReviewStatus = `CASE
+  WHEN NOT EXISTS (SELECT 1 FROM reviews r WHERE r.pr_id = pull_requests.id) THEN 'not_reviewed'
+  WHEN NOT EXISTS (
+    SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
+    WHERE r.pr_id = pull_requests.id AND f.status = 'open'
+  ) THEN 'reviewed'
+  WHEN EXISTS (
+    SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
+    LEFT JOIN comments c ON c.finding_id = f.id
+    WHERE r.pr_id = pull_requests.id AND (f.status != 'open' OR c.status = 'posted')
+  ) THEN 'in_progress'
+  ELSE 'review_pending' END`
+
 /**
  * Recover PRs left in the 'reviewing' state by a review that never finished
  * (e.g. the app was quit or the main process restarted mid-review). Runs at
@@ -511,19 +544,7 @@ export function captureReviewedCommit(prId: number): void {
 export function resetStuckReviews(): number {
   const result = getDb()
     .prepare(
-      `UPDATE pull_requests
-       SET review_status = CASE
-         WHEN NOT EXISTS (SELECT 1 FROM reviews r WHERE r.pr_id = pull_requests.id) THEN 'not_reviewed'
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status = 'open'
-         ) THEN 'reviewed'
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status != 'open'
-         ) THEN 'review_pending'
-         ELSE 'in_progress'
-       END
+      `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
        WHERE review_status = 'reviewing'`
     )
     .run()
@@ -537,31 +558,18 @@ export function resetStuckReviews(): number {
  *  - findings, none triaged   -> 'review_pending' (AI reviewed, awaiting your look)
  *  - findings, some triaged   -> 'in_progress'
  *  - findings, all triaged    -> 'reviewed'
- * (Triaged = accepted / dismissed / posted; open = untriaged.)
+ * Open posted findings keep the review in progress until the thread closes.
  */
 export function recomputeReviewStatus(prId: number): ReviewStatus {
   const db = getDb()
-  const hasReview = db.prepare('SELECT 1 FROM reviews WHERE pr_id = ? LIMIT 1').get(prId)
-  if (!hasReview) return 'not_reviewed'
   const row = db
     .prepare(
-      `SELECT
-         COUNT(*) AS total,
-         SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS openCount
-       FROM findings f JOIN reviews r ON r.id = f.review_id
-       WHERE r.pr_id = ?`
+      `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
+       WHERE id = ? AND EXISTS (SELECT 1 FROM reviews WHERE pr_id = pull_requests.id)
+       RETURNING review_status`
     )
-    .get(prId) as { total: number; openCount: number | null }
-  const total = row.total ?? 0
-  const openCount = row.openCount ?? 0
-  let status: ReviewStatus
-  if (total === 0) status = 'reviewed'
-  else if (openCount === total) status = 'review_pending'
-  else if (openCount === 0) status = 'reviewed'
-  else status = 'in_progress'
-  db.prepare('UPDATE pull_requests SET review_status = ? WHERE id = ?').run(status, prId)
-  // Once every finding is triaged (accepted/dismissed/posted), we've signed off
-  // at the current head — re-stamp the review commit so it isn't flagged stale.
+    .get(prId) as { review_status: ReviewStatus } | undefined
+  const status = row?.review_status ?? 'not_reviewed'
   if (status === 'reviewed') captureReviewedCommit(prId)
   return status
 }
@@ -584,18 +592,7 @@ export function getPrIdForFinding(findingId: number): number | null {
 export function recomputeAllReviewStatuses(): void {
   getDb()
     .prepare(
-      `UPDATE pull_requests
-       SET review_status = CASE
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status = 'open'
-         ) THEN 'reviewed'
-         WHEN NOT EXISTS (
-           SELECT 1 FROM reviews r JOIN findings f ON f.review_id = r.id
-           WHERE r.pr_id = pull_requests.id AND f.status != 'open'
-         ) THEN 'review_pending'
-         ELSE 'in_progress'
-       END
+      `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
        WHERE review_status IN ('reviewed', 'in_progress', 'review_pending')
          AND EXISTS (SELECT 1 FROM reviews r WHERE r.pr_id = pull_requests.id)`
     )
@@ -691,22 +688,24 @@ export function createReview(
     let reviewId: number
     if (existing) {
       reviewId = existing.id
-      // Drop this review's transient findings, but keep any that have a posted
+      // Drop this review's transient findings, but keep any that have a queued or posted
       // comment or OpenCode work session so their source finding, triage, and
       // resumable work survive the re-review.
-      db.prepare(
-        `DELETE FROM findings
+      if (!run?.settings.followUp)
+        db.prepare(
+          `DELETE FROM findings
          WHERE review_id = @reviewId
+           AND review_queued = 0
            AND id NOT IN (
              SELECT c.finding_id FROM comments c
              WHERE c.finding_id IN (SELECT id FROM findings WHERE review_id = @reviewId)
-               AND c.status = 'posted' AND c.ado_thread_id IS NOT NULL
+               AND c.status = 'posted'
            )
            AND id NOT IN (
              SELECT h.finding_id FROM opencode_handoffs h
              WHERE h.finding_id IS NOT NULL
            )`
-      ).run({ reviewId })
+        ).run({ reviewId })
       db.prepare(
         `UPDATE reviews SET raw_response = ?, reviewed_commit = ?, created_at = datetime('now')
          WHERE id = ?`
@@ -744,14 +743,14 @@ export function createReview(
     }
 
     const insert = db.prepare(
-      `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors)
-       VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]')`
+      `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors, source_commit)
+       VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]', @reviewedCommit)`
     )
     const createdFindingIds: string[] = []
     for (const f of findings) {
       const publicId =
         f.publicId && !used.has(f.publicId) ? (used.add(f.publicId), f.publicId) : nextId()
-      insert.run({ reviewId, ...f, publicId, model })
+      insert.run({ reviewId, ...f, publicId, model, reviewedCommit })
       createdFindingIds.push(publicId)
     }
 
@@ -824,11 +823,13 @@ export function addManualFinding(prId: number, model: string, finding: NewFindin
     const insertedId = Number(
       db
         .prepare(
-          `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors)
-           VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]')`
+          `INSERT INTO findings(review_id, public_id, bucket, title, description, file_path, line, model, contributors, source_commit)
+           VALUES(@reviewId, @publicId, @bucket, @title, @description, @filePath, @line, @model, '[]',
+             (SELECT head_commit FROM pull_requests WHERE id = @prId))`
         )
         .run({
           reviewId: review.id,
+          prId,
           publicId,
           model,
           bucket: finding.bucket,
@@ -898,6 +899,9 @@ export function applyContributions(
 interface FindingRow {
   id: number
   review_id: number
+  source_commit: string | null
+  anchor_commit: string | null
+  review_queued: number
   public_id: string
   bucket: string
   title: string
@@ -937,7 +941,7 @@ function mapComment(row: CommentRow): Comment {
     draftText: row.draft_text,
     status: row.status as Comment['status'],
     postedAt: row.posted_at,
-    adoThreadId: row.ado_thread_id,
+    threadId: row.ado_thread_id,
     threadStatus: row.thread_status ?? null,
     replyCount: row.reply_count ?? 0,
     replies
@@ -958,6 +962,8 @@ function mapFinding(row: FindingRow, comment: Comment | null): Finding {
   return {
     id: row.id,
     reviewId: row.review_id,
+    anchorCommit: row.anchor_commit || row.source_commit || null,
+    reviewQueued: row.review_queued === 1,
     publicId: row.public_id,
     bucket: row.bucket as FindingBucket,
     title: row.title,
@@ -1016,6 +1022,19 @@ export function getReviewForPr(prId: number): Review | null {
     findings
   }
 }
+
+const followUpSchema = z.object({
+  base: z.string(),
+  checks: z.array(
+    z.object({
+      threadId: z.number().optional(),
+      publicId: z.string(),
+      title: z.string(),
+      verdict: z.enum(['resolved', 'unresolved', 'unclear']),
+      explanation: z.string()
+    })
+  )
+})
 
 /**
  * List every immutable review pass on a PR, newest first, including its
@@ -1098,6 +1117,14 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
       }
 
       return {
+        ...(parsed.followUp ? { followUp: followUpSchema.parse(parsed.followUp) } : {}),
+        ...(parsed.authorReplyDates
+          ? {
+              authorReplyDates: z
+                .record(z.string(), z.array(z.string().nullable()))
+                .parse(parsed.authorReplyDates)
+            }
+          : {}),
         depth: parsed.depth,
         models: [...parsed.models],
         skills
@@ -1120,6 +1147,15 @@ export function listReviewSummaries(prId: number): ReviewSummary[] {
   })
 }
 
+export function findingSourceCommit(findingId: number): string {
+  const row = getDb().prepare('SELECT source_commit FROM findings WHERE id = ?').get(findingId) as
+    { source_commit: string | null } | undefined
+  const commit = row?.source_commit
+  if (!commit)
+    throw new Error('This finding has no recorded source commit. Locate its line before posting.')
+  return commit
+}
+
 export function getFinding(findingId: number): Finding | null {
   const db = getDb()
   const fr = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId) as
@@ -1130,8 +1166,38 @@ export function getFinding(findingId: number): Finding | null {
   return mapFinding(fr, commentRow ? mapComment(commentRow) : null)
 }
 
+export function setFindingLine(findingId: number, head: string, line: number): void {
+  const result = getDb()
+    .prepare(
+      `UPDATE findings SET line = @line, anchor_commit = @head
+    WHERE id = @findingId AND (line IS NULL OR line <= 0 OR COALESCE(anchor_commit, source_commit, '') != @head)
+    AND status = 'open'
+    AND NOT EXISTS (SELECT 1 FROM comments WHERE finding_id = findings.id AND status = 'posted')
+    AND EXISTS (SELECT 1 FROM reviews r JOIN pull_requests p ON p.id = r.pr_id
+      WHERE r.id = findings.review_id AND p.head_commit = @head)`
+    )
+    .run({ line, findingId, head })
+  if (!result.changes)
+    throw new Error('This finding or PR changed. Refresh before choosing a line.')
+}
+
 export function setFindingStatus(findingId: number, status: FindingStatus): void {
-  getDb().prepare('UPDATE findings SET status = ? WHERE id = ?').run(status, findingId)
+  if (!['open', 'resolved', 'dismissed'].includes(status))
+    throw new Error('Invalid finding status.')
+  const result = getDb()
+    .prepare(
+      `UPDATE findings SET status = @status,
+    review_queued = CASE WHEN @status = 'open' THEN review_queued ELSE 0 END
+    WHERE id = @findingId AND NOT EXISTS (
+      SELECT 1 FROM comments WHERE finding_id = @findingId AND status = 'posted'
+      AND (ado_thread_id IS NOT NULL OR @status = 'dismissed')
+    )`
+    )
+    .run({ status, findingId })
+  if (!result.changes)
+    throw new Error(
+      'Finding unavailable or already posted. Use the conversation status for posted findings.'
+    )
 }
 
 export function setFindingExplanation(findingId: number, explanation: string): void {
@@ -1147,29 +1213,85 @@ export function upsertComment(findingId: number, draftText: string): void {
     .run(findingId, draftText)
 }
 
-export function markCommentPosted(findingId: number, adoThreadId: number | null): void {
-  getDb()
-    .prepare(
-      `UPDATE comments SET status = 'posted', posted_at = datetime('now'), ado_thread_id = ?
-       WHERE finding_id = ?`
-    )
-    .run(adoThreadId, findingId)
+export function validateReviewDrafts(
+  prId: number,
+  head: string,
+  drafts: GitHubReviewDraft[]
+): Finding[] {
+  const review = getReviewForPr(prId)
+  const seen = new Set<number>()
+  return drafts.map(({ findingId, path, line, body }) => {
+    const finding = review?.findings.find((f) => f.id === findingId)
+    if (
+      seen.has(findingId) ||
+      !finding ||
+      finding.status !== 'open' ||
+      finding.comment?.status !== 'draft' ||
+      finding.comment.draftText.trim() !== body ||
+      finding.filePath?.replace(/^\/+/, '') !== path ||
+      finding.line !== line
+    ) {
+      throw new Error('The selected drafts have changed. Refresh and check your selection.')
+    }
+    if (finding.anchorCommit !== head)
+      throw new Error(
+        `${path}:${line} was reviewed on an older commit. Locate the line on the latest diff before submitting.`
+      )
+    seen.add(findingId)
+    return finding
+  })
 }
 
-/** All posted comments for a PR that have an Azure DevOps thread id. */
+export function setReviewQueued(prId: number, ids: number[], queued: boolean): void {
+  const db = getDb()
+  const update = db.prepare(`UPDATE findings SET review_queued = @queued
+    WHERE id = @id AND review_id IN (SELECT id FROM reviews WHERE pr_id = @prId)
+      AND (@queued = 0 OR (status = 'open' AND line > 0 AND file_path IS NOT NULL
+        AND COALESCE(anchor_commit,source_commit) = (SELECT head_commit FROM pull_requests WHERE id = @prId)
+        AND EXISTS (SELECT 1 FROM comments c WHERE c.finding_id = findings.id
+          AND c.status = 'draft' AND trim(c.draft_text) != '')))`)
+  db.transaction(() => {
+    for (const id of ids) {
+      if (!update.run({ id, prId, queued: Number(queued) }).changes)
+        throw new Error('This draft changed. Refresh the PR before updating the queue.')
+    }
+  })()
+}
+
+export function markReviewDraftsPosted(drafts: GitHubReviewDraft[]): void {
+  const db = getDb()
+  db.transaction(() => {
+    for (const draft of drafts) {
+      markCommentPosted(draft.findingId, null)
+    }
+  })()
+}
+
+export function markCommentPosted(findingId: number, threadId: number | null): void {
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE comments SET status = 'posted', posted_at = datetime('now'), ado_thread_id = ?
+       WHERE finding_id = ?`
+    ).run(threadId, findingId)
+    db.prepare("UPDATE findings SET status = 'open', review_queued = 0 WHERE id = ?").run(findingId)
+  })()
+}
+
+/** Posted comments linked to a remote conversation. */
 export function getPostedCommentsForPr(
   prId: number
-): Array<{ findingId: number; adoThreadId: number }> {
+): Array<{ findingId: number; threadId: number }> {
   const db = getDb()
   const rows = db
     .prepare(
-      `SELECT c.finding_id AS findingId, c.ado_thread_id AS adoThreadId
+      `SELECT c.finding_id AS findingId, c.ado_thread_id AS threadId
        FROM comments c
        JOIN findings f ON f.id = c.finding_id
        JOIN reviews r ON r.id = f.review_id
        WHERE r.pr_id = ? AND c.status = 'posted' AND c.ado_thread_id IS NOT NULL`
     )
-    .all(prId) as Array<{ findingId: number; adoThreadId: number }>
+    .all(prId) as Array<{ findingId: number; threadId: number }>
   return rows
 }
 
@@ -1179,11 +1301,26 @@ export function updateCommentThreadState(
   replyCount: number,
   replies: Array<{ author: string; text: string; date: string | null }> = []
 ): void {
-  getDb()
-    .prepare(
-      'UPDATE comments SET thread_status = ?, reply_count = ?, thread_replies = ? WHERE finding_id = ?'
-    )
-    .run(threadStatus, replyCount, JSON.stringify(replies), findingId)
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare(
+      'UPDATE comments SET thread_status = COALESCE(?,thread_status), reply_count = ?, thread_replies = ? WHERE finding_id = ?'
+    ).run(threadStatus, replyCount, JSON.stringify(replies), findingId)
+    if (!threadStatus) return
+    const status = threadIsTerminal(threadStatus) ? 'resolved' : 'open'
+    const changed = db
+      .prepare(
+        `UPDATE findings SET status = @status WHERE id = @findingId AND status != @status
+    AND EXISTS (SELECT 1 FROM comments WHERE finding_id = @findingId AND status = 'posted' AND ado_thread_id IS NOT NULL)`
+      )
+      .run({ status, findingId })
+    // A remote status change is not a sign-off on any newer commits.
+    if (changed.changes)
+      db.prepare(
+        `UPDATE pull_requests SET review_status = ${derivedReviewStatus}
+    WHERE id = ? AND review_status IN ('reviewed','in_progress','review_pending')`
+      ).run(getPrIdForFinding(findingId))
+  })()
 }
 
 /** PR ids that have at least one posted comment thread. */
@@ -1232,7 +1369,7 @@ function mapPostedComment(row: PostedCommentRow): PostedComment {
   return {
     id: row.id,
     prId: row.pr_id,
-    adoThreadId: row.ado_thread_id,
+    threadId: row.ado_thread_id,
     findingPublicId: row.finding_public_id,
     findingTitle: row.finding_title,
     bucket: (row.bucket as FindingBucket | null) ?? null,
@@ -1248,7 +1385,7 @@ function mapPostedComment(row: PostedCommentRow): PostedComment {
 /** Record (or refresh) a comment we posted to Azure DevOps for a PR. */
 export function recordPostedComment(entry: {
   prId: number
-  adoThreadId: number
+  threadId: number
   findingPublicId: string | null
   findingTitle: string | null
   bucket: string | null
@@ -1258,7 +1395,7 @@ export function recordPostedComment(entry: {
     .prepare(
       `INSERT INTO posted_comments
          (pr_id, ado_thread_id, finding_public_id, finding_title, bucket, comment_text, posted_at)
-       VALUES (@prId, @adoThreadId, @findingPublicId, @findingTitle, @bucket, @commentText, datetime('now'))
+       VALUES (@prId, @threadId, @findingPublicId, @findingTitle, @bucket, @commentText, datetime('now'))
        ON CONFLICT(pr_id, ado_thread_id) DO UPDATE SET
          finding_public_id = excluded.finding_public_id,
          finding_title = excluded.finding_title,
@@ -1268,10 +1405,10 @@ export function recordPostedComment(entry: {
     .run(entry)
 }
 
-/** Update the Azure DevOps thread status / conversation for a posted comment. */
+/** Update the remote thread status and replies for a posted comment. */
 export function updatePostedCommentThreadState(
   prId: number,
-  adoThreadId: number,
+  threadId: number,
   threadStatus: string | null,
   replyCount: number,
   replies: Array<{ author: string; text: string; date: string | null }> = []
@@ -1282,7 +1419,7 @@ export function updatePostedCommentThreadState(
        SET thread_status = ?, reply_count = ?, thread_replies = ?, updated_at = datetime('now')
        WHERE pr_id = ? AND ado_thread_id = ?`
     )
-    .run(threadStatus, replyCount, JSON.stringify(replies), prId, adoThreadId)
+    .run(threadStatus, replyCount, JSON.stringify(replies), prId, threadId)
 }
 
 /** All comments posted for a PR, oldest first. */

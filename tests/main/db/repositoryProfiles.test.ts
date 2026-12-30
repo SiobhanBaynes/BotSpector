@@ -50,6 +50,26 @@ describe('repository profile persistence', () => {
     state.database = null
   })
 
+  it('rolls back GitHub profile creation and edits if token storage fails', () => {
+    const input = { ...profile('GitHub', 'web', '', 'original'), provider: 'github' as const }
+    const failWrite = (): never => {
+      throw new Error('Token write failed')
+    }
+    expect(() => saveRepositoryProfile(null, input, failWrite)).toThrow('Token write failed')
+    expect(listRepositoryProfiles()).toEqual([])
+    expect(getActiveRepositoryProfile()).toBeNull()
+    expect(getSetting('activeRepositoryProfileId')).toBe('')
+
+    const saveToken = vi.fn()
+    const saved = saveRepositoryProfile(null, input, saveToken)
+    expect(saveToken).toHaveBeenCalledExactlyOnceWith(saved.id)
+    expect(() =>
+      saveRepositoryProfile(saved.id, { ...input, myIdentity: 'replacement' }, failWrite)
+    ).toThrow('Token write failed')
+    expect(getActiveRepositoryProfile()).toEqual(saved)
+    expect(getSetting('myIdentity')).toBe('original')
+  })
+
   it('normalizes the first profile and projects it into the active settings', () => {
     const saved = saveRepositoryProfile(null, {
       nickname: '  Web  ',
@@ -67,6 +87,20 @@ describe('repository profile persistence', () => {
     expect(getSetting('adoProject')).toBe('DillonWay')
     expect(getSetting('adoRepo')).toBe('web-app')
     expect(getSetting('myIdentity')).toBe('Siobhan Web')
+  })
+
+  it('isolates GitHub profiles from Azure and restores the same profile when re-added', () => {
+    const azure = saveRepositoryProfile(null, profile('Azure', 'web'))
+    const input = { ...profile('GitHub', 'web', ''), provider: 'github' as const }
+    const github = saveRepositoryProfile(null, input)
+    expect(github.id).not.toBe(azure.id)
+    expect(github.provider).toBe('github')
+    expect(() => saveRepositoryProfile(null, { ...input, adoRepo: 'WEB' })).toThrow(
+      'already has a profile'
+    )
+    expect(() => saveRepositoryProfile(azure.id, input)).toThrow('change repository provider')
+    deleteRepositoryProfile(github.id)
+    expect(saveRepositoryProfile(null, input).id).toBe(github.id)
   })
 
   it('keeps identities isolated by repository profile and async context', async () => {

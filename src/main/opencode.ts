@@ -160,7 +160,9 @@ function openCodeCandidates(): string[] {
 
 export async function validateRepositoryCheckout(
   checkoutPath: string,
-  expectedRepository: Pick<RepositoryProfile, 'adoOrg' | 'adoProject' | 'adoRepo'>
+  expectedRepository: Pick<RepositoryProfile, 'adoOrg' | 'adoProject' | 'adoRepo'> & {
+    provider?: RepositoryProfile['provider']
+  }
 ): Promise<string> {
   const root = (await runGit(checkoutPath, ['rev-parse', '--show-toplevel'])).trim()
   let fetchRemotes: string[]
@@ -173,12 +175,24 @@ export async function validateRepositoryCheckout(
   } catch {
     throw new Error('The local checkout does not have an origin remote.')
   }
-  for (const remote of fetchRemotes) {
-    assertAzureDevOpsRemote(remote, expectedRepository, 'fetch URL')
+  function check(remote: string, label: string): void {
+    if (expectedRepository.provider !== 'github')
+      return assertAzureDevOpsRemote(remote, expectedRepository, label)
+    const expected = `${expectedRepository.adoOrg.trim()}/${expectedRepository.adoRepo.trim()}`
+    const match =
+      /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z\d-]+\/[\w.-]+?)\/?$/i.exec(
+        remote
+      )
+    if (
+      !match ||
+      ![expected, `${expected}.git`].some((name) => name.toLowerCase() === match[1].toLowerCase())
+    )
+      throw new Error(
+        `The selected checkout origin ${label} must point to GitHub repository "${expected}".`
+      )
   }
-  for (const remote of pushRemotes) {
-    assertAzureDevOpsRemote(remote, expectedRepository, 'push destination')
-  }
+  for (const remote of fetchRemotes) check(remote, 'fetch URL')
+  for (const remote of pushRemotes) check(remote, 'push destination')
   return root
 }
 
@@ -285,6 +299,7 @@ export async function createOpenCodeSession(input: {
   executablePath: string
   checkoutPath: string
   worktreesRoot: string
+  github?: boolean
   pullRequest: PullRequest
   seed: string
   finding?: Pick<Finding, 'publicId'>
@@ -308,7 +323,11 @@ export async function createOpenCodeSession(input: {
     if (!pullRequest.sourceBranch) {
       throw new Error('The PR commit is not available locally and its source branch is unknown.')
     }
-    await runGit(checkoutPath, ['fetch', 'origin', pullRequest.sourceBranch])
+    await runGit(checkoutPath, [
+      'fetch',
+      'origin',
+      input.github ? `refs/pull/${pullRequest.adoPrId}/head` : pullRequest.sourceBranch
+    ])
     await runGit(checkoutPath, ['cat-file', '-e', `${pullRequest.headCommit}^{commit}`])
   }
 
@@ -868,7 +887,7 @@ ${comments || '(none)'}
 BotSpector conversation so far:
 ${conversation || '(no chat yet)'}
 
-Continue from this context. Inspect the local code before editing, make only the changes the user asks for, and run relevant checks. Leave the result uncommitted and do not push it; the user will explicitly approve publishing from BotSpector. When finished, summarize what changed, tests run, and any unresolved review findings so BotSpector can sync the visible conversation back. End your final response with a \`Resolution comment:\` section containing one accurate sentence of no more than ${RESOLUTION_COMMENT_MAX_LENGTH} characters for the existing Azure DevOps thread. Do not mention BotSpector or internal finding numbers such as ${finding?.publicId ?? 'F-001'} in that comment.`
+Continue from this context. Inspect the local code before editing, make only the changes the user asks for, and run relevant checks. Leave the result uncommitted and do not push it; the user will explicitly approve publishing from BotSpector. When finished, summarize what changed, tests run, and any unresolved review findings so BotSpector can sync the visible conversation back. End your final response with a \`Resolution comment:\` section containing one accurate sentence of no more than ${RESOLUTION_COMMENT_MAX_LENGTH} characters for the existing PR thread. Do not mention BotSpector or internal finding numbers such as ${finding?.publicId ?? 'F-001'} in that comment.`
 }
 
 async function runGit(cwd: string, args: string[]): Promise<string> {
