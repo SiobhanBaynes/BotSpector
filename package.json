@@ -1,7 +1,7 @@
 {
   "name": "botspector",
-  "version": "0.1.1",
-  "description": "BotSpector — a quirky desktop sidekick that snoops through your Azure DevOps pull requests with a GitHub Copilot-powered agent.",
+  "version": "0.2.0",
+  "description": "BotSpector — a desktop sidekick for reviewing GitHub and Azure DevOps pull requests with GitHub Copilot.",
   "main": "./out/main/index.js",
   "author": "GCAP",
   "license": "MIT",
