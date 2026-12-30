@@ -160,8 +160,8 @@ secret scanning, and a production build on pull requests to `main` and pushes to
 It also packages and smoke-tests unsigned macOS and Windows applications and uploads
 test results, coverage, and installers as workflow artifacts.
 
-`main` requires all three CI checks, one approval from someone other than the author,
-and resolved review conversations. New commits dismiss stale approvals. Administrators
+`main` requires a pull request, all three CI checks and resolved review conversations.
+Reviewer approval is optional. Administrators
 cannot bypass protection, and force pushes and branch deletion are blocked.
 
 Releases run for `v*` tags. The tag must match `package.json` and point to a commit
